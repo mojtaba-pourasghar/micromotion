@@ -1,3 +1,4 @@
+import { isPerson } from '../../core/people';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CameraMove, ClipAnalysis, ClipTransition, Expression, Project, ShotScale } from '../../core/types';
 import { IMPORT_FA, type ImportKind } from '../../core/importer';
@@ -319,7 +320,7 @@ function CropTool({ src, onCancel, onCrop }: { src: string; onCancel: () => void
 /** one click: turn the best full-body cutout of each detected figure into a project character */
 export function CharacterKit({ project, r, onDone }: { project: Project; r: ClipAnalysis; onDone: () => void }) {
   // people: groups with a skin-tone colour; ranked by how often they appear, best = tallest full figure, else a face
-  const people = r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1);
+  const people = r.candidates.filter((c) => isPerson(c));
   const best = [...new Set(people.map((c) => c.group))].map((g) => people.filter((c) => c.group === g)).sort((a, b) => b.length - a.length)
     .map((items) => [...items].sort((a, b) => (b.kind === 'figure' ? 1 : 0) - (a.kind === 'figure' ? 1 : 0) || b.heightRatio - a.heightRatio)[0]).slice(0, 8);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -364,7 +365,7 @@ export function RefPicker({ project, character, onDone }: { project: Project; ch
   const [mode, setMode] = useState<'art' | 'colors'>('art');
   const { busy, run } = useAction();
   useEffect(() => { void api.references(project.id).then((rs) => setRefs(rs.filter((r) => r.status === 'ready'))).catch(() => {}); }, [project.id]);
-  const people = refs.flatMap((r) => r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1).map((c) => ({ r, c })));
+  const people = refs.flatMap((r) => r.candidates.filter((c) => isPerson(c)).map((c) => ({ r, c })));
   if (!refs.length) return <div className="small muted">هنوز کلیپ مرجعی نداری؛ در مرحلهٔ «۱. منابع» یک کلیپ یا ریپو بده تا شخصیت‌ها از روی اون استخراج بشن.</div>;
   if (!people.length) return <div className="small muted">در کلیپ‌های مرجع آدمی پیدا نشد. می‌تونی در صفحهٔ کلیپ با «✂ برش» دستی جدا کنی.</div>;
   return (

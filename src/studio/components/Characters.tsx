@@ -1,3 +1,4 @@
+import { isPerson } from '../../core/people';
 import React, { useEffect, useState } from 'react';
 import type { Character, CharacterLook, Expression, Project, Role } from '../../core/types';
 import { GEMINI_VOICES, ROLE_FA } from '../../core/script/casting';
@@ -50,10 +51,10 @@ export function Characters({ project, onChange }: { project: Project; onChange: 
         </div>
         {refs.length ? refs.map((r) => (
           <details key={r.id}>
-            <summary className="small"><b>{r.name}</b> — استخراج شخصیت‌ها از این کلیپ ({fa(r.candidates.filter((x) => x.kind !== 'prop' && (x.skin ?? 0) >= 0.1).length)} تصویر آدم)</summary>
+            <summary className="small"><b>{r.name}</b> — استخراج شخصیت‌ها از این کلیپ ({fa(r.candidates.filter((x) => isPerson(x)).length)} تصویر آدم)</summary>
             <div style={{ marginTop: 10 }}>
               <CharacterKit project={project} r={r} onDone={() => void reloadProject()} />
-              <button className="btn sm" style={{ marginTop: 8, marginInlineEnd: 8 }} disabled={!!busy} onClick={() => run('au', async () => { const o = await api.autoAssign(project.id, r.id); await reloadProject(); void o; }, 'اعمال خودکار انجام شد؛ شخصیت‌ها رو پایین ببین')}>⚡ اعمال خودکار</button>
+              <button className="btn sm" style={{ marginTop: 8, marginInlineEnd: 8 }} disabled={!!busy} onClick={() => run('au', async () => { const o = await api.autoAssign(project.id, r.id); await reloadProject(); if (!o.applied.length) throw new Error('در این کلیپ آدمی با چهره پیدا نشد؛ «تحلیل دوباره» بزن یا در صفحهٔ کلیپ با ✂ دستی ببُر'); }, 'شخصیت‌ها ساخته/به‌روز شدن؛ پایین ببین و اسمشون رو عوض کن')}>⚡ اعمال خودکار</button>
               <button className="btn sm danger" style={{ marginTop: 8, marginInlineEnd: 8 }} onClick={() => { if (confirm(`کلیپ «${r.name}» و همهٔ داده‌های استخراج‌شده ازش (فیگورها، پس‌زمینه‌ها، شخصیت‌های ساخته‌شده از اون، سبک) حذف بشه؟`)) void run('dr', async () => { await api.deleteReference(project.id, r.id, confirm('همهٔ شخصیت‌های پروژه هم حذف بشن؟\n(تأیید = همه حذف شن؛ انصراف = فقط شخصیت‌هایی که از همین کلیپ ساخته شدن)')); setRefs((x) => x.filter((y) => y.id !== r.id)); await reloadProject(); }, 'کلیپ و داده‌هاش حذف شد'); }}>حذف کلیپ و همهٔ داده‌هایش</button>
               <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={() => run('ra', async () => { await api.reanalyze(project.id, r.id); go({ page: 'project', id: project.id, tab: 'sources' }); }, 'تحلیل دوباره شروع شد؛ بعدش برگرد اینجا')}>تحلیل دوبارهٔ این کلیپ</button>
             </div>

@@ -167,3 +167,41 @@ export function paletteDistance(a: string[], b: string[]) {
   const one = (P: number[][], Q: number[][]) => P.reduce((s, p) => s + Math.min(...Q.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]))), 0) / Math.max(1, P.length);
   return (one(A, B) + one(B, A)) / 2;
 }
+
+/**
+ * Does a cut-out look like a person or animal with a face? Cartoon faces are one warm skin-coloured patch with a
+ * few small dark blobs inside it (eyes, brows, mouth). Lamps, books and frames are warm too but have no such blobs.
+ */
+export function hasFace(rgba: { data: Uint8ClampedArray | Uint8Array; width: number; height: number }, alpha: Uint8Array, box: { x: number; y: number; w: number; h: number }) {
+  const { x: X, y: Y, w, h } = box; const n = w * h; const W = rgba.width;
+  const skin = new Uint8Array(n), dark = new Uint8Array(n);
+  for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+    const k = yy * w + xx; if (alpha[k] < 128) continue; const i = ((Y + yy) * W + X + xx) * 4;
+    const r = rgba.data[i] / 255, g = rgba.data[i + 1] / 255, b = rgba.data[i + 2] / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    let hh = 0; if (d) { hh = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; hh *= 60; if (hh < 0) hh += 360; }
+    if (hh >= 8 && hh <= 38 && s >= 0.18 && s <= 0.75 && l >= 0.5 && l <= 0.9) skin[k] = 1;
+    else if (l < 0.32) dark[k] = 1;
+  }
+  // skin patches (a face is split by outlines, glasses and blush): their joint box
+  const lab = new Int32Array(n).fill(-1); let skinA = 0; const bb = [w, h, 0, 0]; const st: number[] = [];
+  for (let k = 0; k < n; k++) {
+    if (!skin[k] || lab[k] >= 0) continue; let a = 0, x0 = w, y0 = h, x1 = 0, y1 = 0; lab[k] = k; st.push(k);
+    while (st.length) { const j = st.pop()!; const jx = j % w, jy = (j / w) | 0; a++; if (jx < x0) x0 = jx; if (jx > x1) x1 = jx; if (jy < y0) y0 = jy; if (jy > y1) y1 = jy;
+      for (const m of [jx > 0 ? j - 1 : -1, jx < w - 1 ? j + 1 : -1, j - w, j + w]) if (m >= 0 && m < n && skin[m] && lab[m] < 0) { lab[m] = k; st.push(m); } }
+    if (a < n * 0.002) continue;
+    skinA += a; bb[0] = Math.min(bb[0], x0); bb[1] = Math.min(bb[1], y0); bb[2] = Math.max(bb[2], x1); bb[3] = Math.max(bb[3], y1);
+  }
+  if (skinA < n * 0.03) return false;
+  // dark blobs enclosed by the skin patch's box (eyes etc.)
+  const [x0, y0, x1, y1] = bb; const bw = x1 - x0 + 1, bh = y1 - y0 + 1, ba = bw * bh;
+  const seen = new Uint8Array(n); let blobs = 0;
+  for (let yy = y0; yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) {
+    const k = yy * w + xx; if (!dark[k] || seen[k]) continue; let a = 0, inside = true; seen[k] = 1; st.push(k);
+    while (st.length) { const j = st.pop()!; const jx = j % w, jy = (j / w) | 0; a++; if (jx <= x0 || jx >= x1 || jy <= y0 || jy >= y1) inside = false;
+      for (const m of [jx > 0 ? j - 1 : -1, jx < w - 1 ? j + 1 : -1, j - w, j + w]) if (m >= 0 && m < n && dark[m] && !seen[m]) { seen[m] = 1; st.push(m); } }
+    if (inside && a >= ba * 0.0008 && a <= ba * 0.06) blobs++;
+  }
+  return blobs >= 2 && blobs <= 40;
+}

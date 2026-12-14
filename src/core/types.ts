@@ -403,7 +403,9 @@ export interface ClipAnalysis {
   /** cut-out figures found by motion/background subtraction — usable as character art */
   candidates: { id: string; file: string; shot: number; box: [number, number, number, number]; colors: string[]; heightRatio: number;
     /** share of skin-tone pixels (people have it, panels and walls don't) */
-    skin?: number; group: number; kind: 'figure' | 'face' | 'prop' }[];
+    skin?: number;
+    /** has a face (skin patch with eyes): a person or animal, not a lamp or a book */
+    person?: boolean; group: number; kind: 'figure' | 'face' | 'prop' }[];
 }
 
 export interface StyleProfile {

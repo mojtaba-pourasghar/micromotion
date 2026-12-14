@@ -1,5 +1,6 @@
 // Reference clips: storage, analysis job, and turning measurements into
 // project material (style, palette, subtitle look, backgrounds, characters).
+import { isPerson } from '../core/people';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
@@ -171,29 +172,41 @@ export const skeletonOf = (pid: string, rid: string, title?: string) => scriptSk
 
 /**
  * Match the clip's people to the project's characters by colour (skin, hair, clothes, scarf) and apply the exact
- * cut-out automatically. One character per clip person; weak matches are left alone.
+ * cut-out automatically. People of the clip that match no character become new characters (rename them later).
  */
 export async function autoAssign(pid: string, rid: string, maxDist = 110) {
   const r = getReference(pid, rid); const p = getProject(pid);
-  const people = r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1);
-  const groups = [...new Set(people.map((c) => c.group))].map((g) => {
-    const items = people.filter((c) => c.group === g);
-    const best = [...items].sort((a, b) => (b.kind === 'figure' ? 1 : 0) - (a.kind === 'figure' ? 1 : 0) || b.heightRatio - a.heightRatio)[0];
-    return { g, best, n: items.length, colors: best.colors };
-  });
+  const people = r.candidates.filter((c) => isPerson(c));
+  const rank = (c: typeof people[number]) => (c.kind === 'figure' ? 2 : c.kind === 'face' ? 1 : 0) * 10 + c.heightRatio;
+  // one entry per distinct person: groups whose colours are close are the same person seen in other shots
+  const persons: { best: typeof people[number]; n: number }[] = [];
+  for (const g of [...new Set(people.map((c) => c.group))]) {
+    const items = people.filter((c) => c.group === g); const best = [...items].sort((x, y) => rank(y) - rank(x))[0];
+    const same = persons.find((q) => paletteDistance(q.best.colors, best.colors) < 70);
+    if (same) { same.n += items.length; if (rank(best) > rank(same.best)) same.best = best; } else persons.push({ best, n: items.length });
+  }
+  persons.sort((x, y) => y.n - x.n);
   const pairs: { ci: number; gi: number; d: number }[] = [];
   p.characters.forEach((ch, ci) => {
     if (ch.custom && !ch.fromRef) return; // the owner's own art is never replaced
     const l = ch.look; const mine = [l.skin, l.hair, l.outfitColor, l.outfitColor2, l.headwearColor].filter((x): x is string => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x));
-    groups.forEach((g, gi) => pairs.push({ ci, gi, d: paletteDistance(mine, g.colors) }));
+    persons.forEach((g, gi) => pairs.push({ ci, gi, d: paletteDistance(mine, g.best.colors) }));
   });
-  pairs.sort((a, b) => a.d - b.d);
-  const doneC = new Set<number>(), doneG = new Set<number>(); const applied: { character: string; figure: string; distance: number }[] = [];
+  pairs.sort((a2, b2) => a2.d - b2.d);
+  const doneC = new Set<number>(), doneG = new Set<number>(); const applied: { character: string; figure: string; distance: number; created?: boolean }[] = [];
   for (const x of pairs) {
     if (x.d > maxDist || doneC.has(x.ci) || doneG.has(x.gi)) continue;
     doneC.add(x.ci); doneG.add(x.gi);
-    const ch = await useCandidate(pid, rid, groups[x.gi].best.id, { characterId: p.characters[x.ci].id, expression: 'neutral', talking: false, mode: 'art' });
-    applied.push({ character: ch.name, figure: groups[x.gi].best.id, distance: Math.round(x.d) });
+    const ch = await useCandidate(pid, rid, persons[x.gi].best.id, { characterId: p.characters[x.ci].id, expression: 'neutral', talking: false, mode: 'art' });
+    applied.push({ character: ch.name, figure: persons[x.gi].best.id, distance: Math.round(x.d) });
   }
-  return { applied, unmatchedFigures: groups.length - doneG.size };
+  // the rest of the clip's people become characters of their own (at most 8, most frequent first)
+  let k = getProject(pid).characters.length;
+  for (const [gi, g] of persons.entries()) {
+    if (doneG.has(gi) || applied.length >= 8) continue;
+    let name = `شخصیت ${++k}`; while (getProject(pid).characters.some((c) => c.name === name)) name = `شخصیت ${++k}`;
+    const ch = await useCandidate(pid, rid, g.best.id, { name, description: '', expression: 'neutral', talking: false, mode: 'art' });
+    applied.push({ character: ch.name, figure: g.best.id, distance: 0, created: true });
+  }
+  return { applied, unmatchedFigures: 0 };
 }

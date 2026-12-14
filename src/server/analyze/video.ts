@@ -9,7 +9,7 @@ import type { CameraMove, ClipAnalysis, ClipShot, ClipTransition, Palette, Proje
 import { mix, shade } from '../../core/util';
 import { decodeFrames, grabFrame, probe, type Probe } from './media';
 import { hex, kmeans, mean, median, pct, rgbToHsl } from './dspx';
-import { figures, inpaint, paletteDistance, type Band } from './cutout';
+import { figures, hasFace, inpaint, paletteDistance, type Band } from './cutout';
 
 type Progress = (p: number, msg: string) => void;
 export type VideoResult = Omit<ClipAnalysis, 'id' | 'name' | 'file' | 'source' | 'status' | 'createdAt' | 'audio'> & { subtitle: SubtitleStyle | null };
@@ -319,8 +319,8 @@ export async function analyzeVideo(file: string, outDir: string, onProgress: Pro
         let skinN = 0; for (let q = 0; q < rgb.length; q += 3) { const [h, sa, l] = rgbToHsl(rgb[q], rgb[q + 1], rgb[q + 2]); if (h >= 8 && h <= 50 && sa >= 0.2 && sa <= 0.75 && l >= 0.45 && l <= 0.88) skinN++; }
         const skinFrac = rgb.length ? skinN / (rgb.length / 3) : 0;
         const kc = kmeans(rgb, 4).map((k) => k.rgb); let spread = 0; for (const a1 of kc) for (const b1 of kc) spread = Math.max(spread, Math.hypot(a1[0] - b1[0], a1[1] - b1[1], a1[2] - b1[2]));
-        const persony = skinFrac >= 0.1 && skinFrac <= 0.7 && spread > 80; // a flat beige wall is skin-coloured but has no detail
-        candidates.push({ id, file: id + '.png', shot: si, box: [c.x / src.width, c.y / src.height, c.w / src.width, c.h / src.height], colors: kc.map((k) => hex(...k)), skin: +skinFrac.toFixed(2), heightRatio: +(c.h / src.height).toFixed(3), group: -1,
+        const persony = skinFrac >= 0.05 && spread > 80 && hasFace(src, c.alpha, c); // a flat beige wall is skin-coloured but has no detail
+        candidates.push({ id, file: id + '.png', shot: si, box: [c.x / src.width, c.y / src.height, c.w / src.width, c.h / src.height], colors: kc.map((k) => hex(...k)), skin: +skinFrac.toFixed(2), person: persony, heightRatio: +(c.h / src.height).toFixed(3), group: -1,
           kind: persony ? (c.h / c.w >= 1.5 && c.h / src.height >= 0.2 ? 'figure' : c.h / c.w > 0.5 && c.h / c.w < 1.8 ? 'face' : 'prop') : c.h / c.w >= 1.25 && c.h / src.height >= 0.2 && (c.y + c.h >= src.height * 0.82 || s.scale === 'wide') ? 'figure' : c.h / c.w > 0.7 && c.h / c.w < 1.45 && (s.scale === 'closeup' || s.scale === 'xcu') ? 'face' : 'prop' });
       }
     }
