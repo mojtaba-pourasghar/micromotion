@@ -16,7 +16,7 @@ import { hex, kmeans } from './analyze/dspx';
 import { lookFromColors } from '../core/characters/lookFromColors';
 import { paletteDistance } from './analyze/cutout';
 import { removeAsset } from './store';
-import { geminiVision } from './providers';
+import { readAppearance, mergeAppearance, type Appearance } from './analyze/appearance';
 import { castVoice } from '../core/script/casting';
 import type { Role } from '../core/types';
 
@@ -229,36 +229,34 @@ interface SeenCharacter {
 }
 const isHex = (x: unknown): x is string => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x);
 
-/** read the cast of a clip from its keyframes (Gemini vision); without a key, a colour-only guess from the cut-outs */
-async function readCast(pid: string, rid: string): Promise<{ list: SeenCharacter[]; via: 'gemini' | 'colors' }> {
+/**
+ * Read the cast of a clip with code only: every person cut-out is measured (face, hair, headscarf, glasses,
+ * clothes…), readings of the same character are merged, and each character gets a role, age and gender.
+ */
+async function readCast(pid: string, rid: string): Promise<{ list: SeenCharacter[]; via: 'code' }> {
   const r = getReference(pid, rid); const dir = refDir(pid, rid);
-  const personShots = new Set(r.candidates.filter((c) => isPerson(c)).map((c) => c.shot));
-  const shots = r.shots.map((s, i) => ({ s, i })).sort((a, b) => (personShots.has(b.i) ? 1 : 0) - (personShots.has(a.i) ? 1 : 0));
-  const pick: number[] = []; const step = Math.max(1, Math.floor(shots.length / 10));
-  for (let k = 0; k < shots.length && pick.length < 10; k += step) pick.push(shots[k].i);
-  const images = pick.map((i) => ({ mime: 'image/jpeg', data: fs.readFileSync(path.join(dir, r.shots[i].keyframe)) }));
-  try {
-    const prompt = `These are frames of one cartoon episode. List EVERY distinct recurring character (people and animals) exactly once, even if seen in several frames.
-For each give how it looks so it can be redrawn with code. Answer ONLY JSON: {"characters":[{
-"nameGuess": Persian name if written/obvious else "",
-"role": one of ${JSON.stringify(ROLES)},
-"gender": "female"|"male"|"neutral", "age": number,
-"personality": short Persian description of look and mood (e.g. «دختر ۱۰ ساله، روسری زرد، لباس فیروزه‌ای، کنجکاو»),
-"look": {"skin":"#hex","hair":"#hex","hairStyle":one of ${JSON.stringify(ENUMS.hairStyle)},"headwear":one of ${JSON.stringify(ENUMS.headwear)},"headwearColor":"#hex",
-"outfit":one of ${JSON.stringify(ENUMS.outfit)},"outfitColor":"#hex","outfitColor2":"#hex","pants":"#hex","shoes":"#hex","eyes":"#hex",
-"glasses":bool,"beard":bool,"freckles":bool,"blush":bool,"height": 0.5-1.2 (adult=1, 10-year-old≈0.74),"build": 0.8-1.3}}]}`;
-    const j = JSON.parse(await geminiVision(prompt, images)) as { characters?: SeenCharacter[] };
-    const list = (j.characters ?? []).filter((c) => ROLES.includes(c.role)).slice(0, 10);
-    if (list.length) return { list, via: 'gemini' };
-  } catch { /* no key / quota: fall back */ }
-  // colour-only fallback: one entry per distinct person cut-out
-  const people = r.candidates.filter((c) => isPerson(c)); const seen: string[][] = []; const list: SeenCharacter[] = [];
-  for (const c of [...people].sort((a, b) => b.heightRatio - a.heightRatio)) {
-    if (seen.some((cols) => paletteDistance(cols, c.colors) < 70)) continue; seen.push(c.colors);
-    const grey = c.colors.some((h) => { const v = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); return Math.max(...v) - Math.min(...v) < 18 && v[0] > 150; });
-    list.push({ role: grey ? 'grandma' : 'girl', gender: grey ? 'female' : 'neutral', age: grey ? 70 : 10, look: lookFromColors(c.colors, {} as CharacterLook) });
+  const read: { a: Appearance; key: number[]; glasses: boolean }[] = [];
+  for (const c of r.candidates.filter((x) => isPerson(x)).slice(0, 60)) {
+    const f = path.join(dir, c.file); if (!fs.existsSync(f)) continue;
+    const im = await loadImage(f); const cv = createCanvas(im.width, im.height); const cx = cv.getContext('2d'); cx.drawImage(im, 0, 0);
+    const a = readAppearance({ data: cx.getImageData(0, 0, im.width, im.height).data, width: im.width, height: im.height });
+    if (!a.ok || !a.skin) continue;
+    const rgb = (h?: string) => (h ? [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) : [0, 0, 0]);
+    read.push({ a, key: [...rgb(a.skin), ...rgb(a.headwear === 'headscarf' ? a.headwearColor : a.hair)], glasses: a.glasses });
   }
-  return { list: list.slice(0, 8), via: 'colors' };
+  // same character = similar skin and similar hair/scarf colour
+  const clusters: { items: typeof read }[] = [];
+  for (const x of read.sort((p, q) => q.a.faceArea - p.a.faceArea)) {
+    const d = (c: typeof clusters[number]) => { const k = c.items[0].key; return Math.hypot(...k.slice(0, 3).map((v, i) => v - x.key[i])) * 0.6 + Math.hypot(...k.slice(3).map((v, i) => v - x.key[i + 3])); };
+    const best = clusters.map((c) => ({ c, d: d(c) })).sort((p, q) => p.d - q.d)[0];
+    if (best && best.d < 85) best.c.items.push(x); else clusters.push({ items: [x] });
+  }
+  const list: SeenCharacter[] = [];
+  for (const c of clusters.sort((p, q) => q.items.length - p.items.length).slice(0, 8)) {
+    const m = mergeAppearance(c.items.map((x) => x.a)); if (!m) continue;
+    list.push({ role: m.role, gender: m.gender, age: m.age, personality: m.desc, look: m.look });
+  }
+  return { list, via: 'code' };
 }
 
 /**
