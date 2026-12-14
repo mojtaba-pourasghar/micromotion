@@ -297,4 +297,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.requestTimeout = 0;
-server.listen(PORT, () => console.log(`MicroMotion server → http://localhost:${PORT}`));
+server.listen(PORT, "0.0.0.0", () => console.log(`MicroMotion server → http://localhost:${PORT}`));
