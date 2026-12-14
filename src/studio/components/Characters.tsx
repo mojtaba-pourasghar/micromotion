@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { Character, CharacterLook, Expression, Project, Role } from '../../core/types';
 import { GEMINI_VOICES, ROLE_FA } from '../../core/script/casting';
 import { EMOTION_FA } from '../../core/script/emotion';
 import { api } from '../api';
+import { go } from '../App';
 import { CharacterCanvas } from './CharacterCanvas';
+import type { ClipAnalysis } from '../../core/types';
+import { CharacterKit, RefPicker } from './References';
 import { Drop, fa, useAction } from './ui';
 
 const EXPRS: Expression[] = ['neutral', 'happy', 'laugh', 'sad', 'angry', 'surprised', 'scared', 'thinking', 'suspicious', 'shy', 'worried', 'determined', 'sleepy'];
@@ -16,6 +19,9 @@ export function Characters({ project, onChange }: { project: Project; onChange: 
   const replace = (c: Character) => onChange({ ...project, characters: project.characters.map((x) => (x.id === c.id ? c : x)) });
   const add = () => run('add', async () => { const c = await api.addCharacter(project.id, name.trim(), desc); onChange({ ...project, characters: [...project.characters, c] }); setName(''); setDesc(''); setSel(c.id); }, 'شخصیت طراحی شد');
 
+  const [refs, setRefs] = useState<ClipAnalysis[]>([]);
+  useEffect(() => { void api.references(project.id).then((rs) => setRefs(rs.filter((r) => r.status === 'ready'))).catch(() => {}); }, [project.id]);
+  const reloadProject = async () => onChange(await api.project(project.id));
   if (cur) return <CharacterEditor project={project} c={cur} onBack={() => setSel(null)} onChange={replace} onProject={onChange} />;
   return (
     <div className="col" style={{ gap: 18 }}>
@@ -28,6 +34,21 @@ export function Characters({ project, onChange }: { project: Project; onChange: 
           <input className="input" style={{ flex: 1 }} placeholder="توضیح: مثلاً «دختر ۹ ساله، کنجکاو، روسری صورتی، هودی آبی»" value={desc} onChange={(e) => setDesc(e.target.value)} />
           <button className="btn primary" disabled={!name.trim() || !!busy} onClick={add}>طراحی شخصیت</button>
         </div>
+      </div>
+      <div className="card col">
+        <h3>از کجا شخصیت‌ها رو بسازیم؟</h3>
+        <div className="small muted">
+          سه راه داری و می‌تونی ترکیبشون کنی: ۱) از روی <b>سناریو</b> (خودکار، با اسم و توضیح)، ۲) از روی <b>کلیپ مرجع یا ریپو</b> (پایین)، ۳) روی هر شخصیت کلیک کن و <b>توضیحش رو عوض کن</b>، <b>تصویر خودت رو بده</b> یا <b>«از کلیپ مرجع»</b> دوباره بگیر.
+        </div>
+        {refs.length ? refs.map((r) => (
+          <details key={r.id}>
+            <summary className="small"><b>{r.name}</b> — استخراج شخصیت‌ها از این کلیپ ({fa(r.candidates.filter((x) => x.kind !== 'prop' && (x.skin ?? 0) >= 0.1).length)} تصویر آدم)</summary>
+            <div style={{ marginTop: 10 }}>
+              <CharacterKit project={project} r={r} onDone={() => void reloadProject()} />
+              <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={() => run('ra', async () => { await api.reanalyze(project.id, r.id); go({ page: 'project', id: project.id, tab: 'sources' }); }, 'تحلیل دوباره شروع شد؛ بعدش برگرد اینجا')}>تحلیل دوبارهٔ این کلیپ</button>
+            </div>
+          </details>
+        )) : <div className="small dim">کلیپ مرجعی نیست. در مرحلهٔ «۱. منابع» اضافه‌ش کن.</div>}
       </div>
       {project.characters.length ? (
         <div className="cards">
@@ -119,6 +140,11 @@ function CharacterEditor({ project, c, onBack, onChange, onProject }: { project:
               </div>
             </div>
           )}
+          <div className="card col">
+            <h3>از کلیپ مرجع</h3>
+            <div className="small muted">یکی از آدم‌های کلیپ‌های مرجع رو انتخاب کن تا همین شخصیت از روی اون ساخته بشه (تصویر مستقیم، یا فقط رنگ‌ها با طراحی کد).</div>
+            <RefPicker project={project} character={c} onDone={() => void api.project(project.id).then(onProject)} />
+          </div>
           <div className="card">
             <div className="row"><h3>طرح خودت</h3><div className="spacer" />{c.custom && <button className="btn sm danger" onClick={clearCustom}>برگشت به طراحی خودکار</button>}</div>
             <div className="small muted" style={{ margin: '6px 0 10px' }}>یک PNG با پس‌زمینه شفاف، تمام‌قد و رو به جلو. برای هر حالت چهره می‌تونی تصویر جدا بدی؛ نسخه «دهان باز» برای لب‌خوانی استفاده می‌شه. اگر برای حالتی تصویر نباشه، حالت عادی استفاده می‌شه.</div>

@@ -309,7 +309,7 @@ function CropTool({ src, onCancel, onCrop }: { src: string; onCancel: () => void
 }
 
 /** one click: turn the best full-body cutout of each detected figure into a project character */
-function CharacterKit({ project, r, onDone }: { project: Project; r: ClipAnalysis; onDone: () => void }) {
+export function CharacterKit({ project, r, onDone }: { project: Project; r: ClipAnalysis; onDone: () => void }) {
   // people: groups with a skin-tone colour; ranked by how often they appear, best = tallest full figure, else a face
   const people = r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1);
   const best = [...new Set(people.map((c) => c.group))].map((g) => people.filter((c) => c.group === g)).sort((a, b) => b.length - a.length)
@@ -342,6 +342,37 @@ function CharacterKit({ project, r, onDone }: { project: Project; r: ClipAnalysi
           onDone();
         }, 'شخصیت‌ها ثبت شدن؛ در تب «شخصیت‌ها» ببین')}>ثبت {fa(chosen.length)} شخصیت</button>
       </div>
+    </div>
+  );
+}
+
+/** pick a person from the reference clips for ONE character (its look is replaced by that cutout, or recoloured) */
+export function RefPicker({ project, character, onDone }: { project: Project; character: { id: string; name: string }; onDone: () => void }) {
+  const [refs, setRefs] = useState<ClipAnalysis[]>([]);
+  const [pick, setPick] = useState<{ rid: string; cid: string } | null>(null);
+  const [expr, setExpr] = useState<Expression>('neutral');
+  const [mode, setMode] = useState<'art' | 'colors'>('art');
+  const { busy, run } = useAction();
+  useEffect(() => { void api.references(project.id).then((rs) => setRefs(rs.filter((r) => r.status === 'ready'))).catch(() => {}); }, [project.id]);
+  const people = refs.flatMap((r) => r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1).map((c) => ({ r, c })));
+  if (!refs.length) return <div className="small muted">هنوز کلیپ مرجعی نداری؛ در مرحلهٔ «۱. منابع» یک کلیپ یا ریپو بده تا شخصیت‌ها از روی اون استخراج بشن.</div>;
+  if (!people.length) return <div className="small muted">در کلیپ‌های مرجع آدمی پیدا نشد. می‌تونی در صفحهٔ کلیپ با «✂ برش» دستی جدا کنی.</div>;
+  return (
+    <div className="col">
+      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+        {people.map(({ r, c }) => {
+          const on = pick?.cid === c.id && pick.rid === r.id;
+          return <img key={r.id + c.id} onClick={() => setPick({ rid: r.id, cid: c.id })} src={api.refFile(project.id, r.id, c.file)} title={r.name}
+            style={{ height: 110, maxWidth: 110, objectFit: 'contain', cursor: 'pointer', borderRadius: 8, outline: on ? '3px solid var(--brand)' : '1px solid var(--line)', background: 'repeating-conic-gradient(#2a2540 0 25%, #1c1829 0 50%) 0 0/16px 16px' }} />;
+        })}
+      </div>
+      {pick && (
+        <div className="row">
+          <select className="input" style={{ maxWidth: 160 }} value={expr} onChange={(e) => setExpr(e.target.value as Expression)}>{EXPRS.map((x) => <option key={x} value={x}>{EMOTION_FA[x] ?? x}</option>)}</select>
+          <Seg value={mode} onChange={setMode} options={[['art', 'همین تصویر'], ['colors', 'فقط رنگ‌ها']]} />
+          <button className="btn primary" disabled={!!busy} onClick={() => run('pk', async () => { await api.useFigure(project.id, pick.rid, pick.cid, { characterId: character.id, expression: expr, talking: false, mode }); setPick(null); onDone(); }, `ظاهر «${character.name}» از کلیپ ساخته شد`)}>اعمال روی {character.name}</button>
+        </div>
+      )}
     </div>
   );
 }

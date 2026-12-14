@@ -1,9 +1,11 @@
 import React from 'react';
 import type { ProjectSummary } from '../api';
 import { go } from '../App';
-import { PaletteBar, fa } from './ui';
+import { api } from '../api';
+import { PaletteBar, fa, useAction } from './ui';
 
-export function Home({ projects }: { projects: ProjectSummary[] }) {
+export function Home({ projects, onChanged }: { projects: ProjectSummary[]; onChanged?: () => void }) {
+  const { run } = useAction();
   return (
     <div className="page">
       <div className="head"><h1>پروژه‌ها</h1><div className="grow" /><button className="btn primary" onClick={() => go({ page: 'new' })}>＋ پروژه جدید</button></div>
@@ -26,7 +28,10 @@ export function Home({ projects }: { projects: ProjectSummary[] }) {
                 <span className="chip">{p.kind === 'explainer' ? 'موشن‌گرافیک' : 'داستانی'}</span>
               </div>
               <PaletteBar colors={[p.palette.primary, p.palette.secondary, p.palette.accent, p.palette.bg, p.palette.warm]} />
-              <div className="small muted" style={{ marginTop: 10 }}>{fa(p.characters.length)} شخصیت · {fa(p.episodes)} قسمت</div>
+              <div className="row" style={{ marginTop: 10 }}>
+                <span className="small muted">{fa(p.characters.length)} شخصیت · {fa(p.episodes)} قسمت</span><div className="spacer" />
+                <button className="btn sm ghost danger" onClick={(ev) => { ev.stopPropagation(); if (confirm(`پروژه «${p.name}» با همهٔ قسمت‌ها، شخصیت‌ها، فایل‌ها، کلیپ‌های مرجع و خروجی‌هاش برای همیشه پاک بشه؟`)) void run('d', async () => { await api.deleteProject(p.id); onChanged?.(); }, 'پروژه پاک شد'); }}>🗑 حذف</button>
+              </div>
             </div>
           ))}
         </div>

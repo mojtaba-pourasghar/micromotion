@@ -4,11 +4,12 @@ import { subtitleOf } from '../../core/overlays';
 import { JobsPanel, ReferenceList, ReferenceView, RepoCard } from './References';
 import { STYLE_LABELS } from '../../core/formats';
 import { slugify } from '../../core/util';
-import { api, type ProjectFull } from '../api';
+import { api, type EpisodeStatus, type Job, type ProjectFull } from '../api';
+import { BuildParts, RefreshPanel, StageProgress, buildEpisode, defaultParts } from './Build';
 import { go } from '../App';
 import { Characters } from './Characters';
 import { PaletteEditor, StructureEditor, paletteFromImage } from './Wizard';
-import { Drop, Seg, fa, useAction } from './ui';
+import { Drop, Seg, fa, fmtSize, useAction, useToast } from './ui';
 
 function NewClip({ project, onDone }: { project: ProjectFull; onDone: (script: string) => void }) {
   const [text, setText] = useState('');
@@ -26,7 +27,8 @@ function NewClip({ project, onDone }: { project: ProjectFull; onDone: (script: s
   );
 }
 
-export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; tab?: string; onChanged: () => void }) {
+export function ProjectPage({ id, tab: tabProp, onChanged }: { id: string; tab?: string; onChanged: () => void }) {
+  let tab = tabProp ?? '';
   const [p, setP] = useState<ProjectFull | null>(null);
   const [refs, setRefs] = useState<ClipAnalysis[]>([]);
   const [openRef, setOpenRef] = useState<string | null>(null);
@@ -40,17 +42,35 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
   const reload = async () => setP(await api.project(id));
   const newEp = () => run('ep', async () => { const e = await api.createEpisode(p.id, { title: `قسمت ${p.episodes.length + 1}` }); go({ page: 'episode', id: p.id, eid: e.id }); });
 
-  const tabs: [string, string][] = [['episodes', 'قسمت‌ها'], ['characters', `شخصیت‌ها (${fa(p.characters.length)})`], ['brand', 'برند و ساختار'], ['references', `کلیپ‌های مرجع و ریپو${refs.length ? ` (${fa(refs.length)})` : ''}`], ['assets', 'فایل‌ها و محیط‌ها']];
+  const hasSources = refs.length > 0 || !!p.repo || p.assets.some((x) => x.kind !== 'voice');
+  const steps: { k: string; t: string; hint: string; done: boolean }[] = [
+    { k: 'sources', t: 'منابع', hint: 'لوگو، کلیپ مرجع، ریپو، تصویر', done: hasSources },
+    { k: 'episodes', t: 'سناریو', hint: 'متن هر قسمت', done: p.episodes.length > 0 },
+    { k: 'characters', t: 'شخصیت‌ها', hint: 'طراحی و صدا', done: p.characters.length > 0 },
+    { k: 'brand', t: 'برند و ساختار', hint: 'پالت، شروع و پایان، زیرنویس', done: true },
+    { k: 'output', t: 'خروجی', hint: 'ساخت و دانلود', done: p.episodes.length > 0 },
+  ];
+  const cur = steps.some((x) => x.k === tab) ? tab : (p.episodes.length ? 'episodes' : 'sources');
+  tab = cur;
   const newEpFrom = (script: string) => run('ep', async () => { const e = await api.createEpisode(p.id, { title: `قسمت ${p.episodes.length + 1}`, script }); go({ page: 'episode', id: p.id, eid: e.id }); });
+  const delProject = () => {
+    const n = p.episodes.length;
+    if (!confirm(`پروژه «${p.name}» و همهٔ داده‌هاش برای همیشه پاک بشه؟\n\n${fa(n)} قسمت، ${fa(p.characters.length)} شخصیت، فایل‌ها و تصاویر، کلیپ‌های مرجع و تحلیل‌هاشون، صداها و همهٔ خروجی‌ها حذف می‌شن و برگشت ندارن.`)) return;
+    void run('delp', async () => { await api.deleteProject(p.id); onChanged(); go({ page: 'home' }); }, 'پروژه پاک شد');
+  };
   return (
     <div className="page">
       <div className="head">
         {p.logoAssetId ? <img src={api.assetUrl(p.id, p.logoAssetId)} style={{ height: 40, maxWidth: 120, objectFit: 'contain' }} /> : <div className="swatch" style={{ width: 40, height: 40, background: p.palette.primary }} />}
         <div><h1>{p.name}</h1><div className="small muted">{p.kind === 'explainer' ? 'موشن‌گرافیک' : 'داستانی · ' + STYLE_LABELS[p.characterStyle]}</div></div>
         <div className="grow" />
+        <button className="btn ghost danger" disabled={!!busy} onClick={delProject}>🗑 حذف پروژه</button>
         <button className="btn primary" disabled={!!busy} onClick={newEp}>＋ قسمت جدید</button>
       </div>
-      <div className="tabs">{tabs.map(([k, l]) => <button key={k} className={'tab' + (tab === k ? ' on' : '')} onClick={() => go({ page: 'project', id, tab: k })}>{l}</button>)}</div>
+      <div className="steps" style={{ marginBottom: 18 }}>{steps.map((st, i) => (
+        <button key={st.k} className={'step' + (tab === st.k ? ' on' : st.done ? ' done' : '')} style={{ cursor: 'pointer', textAlign: 'start' }} onClick={() => go({ page: 'project', id, tab: st.k })}>
+          <b>{st.done && tab !== st.k ? '✓ ' : ''}{fa(i + 1)}. {st.t}</b><div className="small muted">{st.hint}</div>
+        </button>))}</div>
 
       {tab === 'episodes' && <NewClip project={p} onDone={newEpFrom} />}
       {tab === 'episodes' && (p.episodes.length ? (
@@ -71,16 +91,9 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
       {tab === 'brand' && (
         <div className="col" style={{ gap: 16 }}>
           <div className="card grid g2">
-            <div className="col"><b>لوگو</b>
-              <Drop accept="image/*" onFiles={(f) => run('logo', async () => { await api.upload(p.id, { kind: 'logo', name: 'logo', mime: f[0].mime, data: f[0].data }); const pal = await paletteFromImage(f[0].data).catch(() => null); await reload(); onChanged(); if (pal && confirm('پالت رنگ از روی لوگوی جدید ساخته بشه؟')) await saveProject({ palette: pal }); }, 'لوگو ثبت شد')}>
-                {p.logoAssetId ? <img src={api.assetUrl(p.id, p.logoAssetId)} style={{ maxHeight: 80, maxWidth: '100%' }} /> : 'فایل لوگو رو اینجا بنداز'}
-              </Drop>
-              {p.logoAssetId && <button className="btn sm ghost" onClick={() => run('rm', async () => { await api.deleteAsset(p.id, p.logoAssetId!); await reload(); })}>حذف لوگو</button>}
-            </div>
-            <div className="col">
-              <label className="f">متن لوگو<input className="input" defaultValue={p.logoText} onBlur={(e) => e.target.value !== p.logoText && saveProject({ logoText: e.target.value })} /></label>
-              <label className="f">توضیح پروژه<textarea className="input" rows={3} defaultValue={p.description} onBlur={(e) => e.target.value !== p.description && saveProject({ description: e.target.value })} /></label>
-            </div>
+            <label className="f">متن لوگو (وقتی فایل لوگو نیست)<input className="input" defaultValue={p.logoText} onBlur={(e) => e.target.value !== p.logoText && saveProject({ logoText: e.target.value })} /></label>
+            <label className="f">توضیح پروژه (برای کپشن‌ها)<textarea className="input" rows={2} defaultValue={p.description} onBlur={(e) => e.target.value !== p.description && saveProject({ description: e.target.value })} /></label>
+            <div className="small muted" style={{ gridColumn: '1 / -1' }}>فایل لوگو در مرحلهٔ «۱. منابع» آپلود می‌شه.</div>
           </div>
           <div className="card col"><b>پالت رنگ</b><PaletteEditor value={p.palette} onChange={(palette) => setProject({ ...p, palette })} />
             <div><button className="btn primary" disabled={!!busy} onClick={() => saveProject({ palette: p.palette })}>ذخیره پالت</button></div></div>
@@ -93,13 +106,13 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
         </div>
       )}
 
-      {tab === 'references' && (
+      {tab === 'sources' && (
         <div className="col" style={{ gap: 16 }}>
           <JobsPanel pid={p.id} onDone={loadRefs} />
-          {!openRef && <NewClip project={p} onDone={newEpFrom} />}
+          {!openRef && <LogoCard p={p} reload={reload} onChanged={onChanged} saveProject={saveProject} />}
           {openRef ? <ReferenceView project={p} rid={openRef} onBack={() => { setOpenRef(null); loadRefs(); }} onProject={() => void reload()} onNewEpisode={newEpFrom} /> : <>
             <div className="card col">
-              <h3>کلیپ‌های مرجع</h3>
+              <h3>کلیپ مرجع</h3>
               <div className="small muted">هر کلیپی که بدی با کد تحلیل می‌شه و سبکش (ریتم کات، زاویه و حرکت دوربین، ترنزیشن، رنگ، زیرنویس، بلندی صدا) روی قسمت‌های جدید اعمال می‌شه. شخصیت‌ها و پس‌زمینه‌هاش رو هم می‌تونی برداری.</div>
               {p.style && <div className="small">سبک فعال پروژه: <b>{p.style.label}</b> · میانگین نما {fa(p.style.avgShot.toFixed(1))} ثانیه</div>}
               <ReferenceList project={p} refs={refs.filter((r) => !r.episodeId)} onOpen={setOpenRef} onChanged={loadRefs} />
@@ -112,7 +125,9 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
         </div>
       )}
 
-      {tab === 'assets' && <Assets p={p} reload={reload} />}
+      {tab === 'sources' && !openRef && <Assets p={p} reload={reload} />}
+
+      {tab === 'output' && <Outputs p={p} />}
     </div>
   );
 }
@@ -206,3 +221,67 @@ export function SubtitleEditor({ project, onSaved }: { project: Project; onSaved
   );
 }
 const hexA = (h: string, a: number) => h + Math.round(a * 255).toString(16).padStart(2, '0');
+
+function LogoCard({ p, reload, onChanged, saveProject }: { p: ProjectFull; reload: () => Promise<void>; onChanged: () => void; saveProject: (patch: Partial<Project>) => Promise<unknown> | void }) {
+  const { run } = useAction();
+  return (
+    <div className="card col">
+      <h3>لوگو</h3>
+      <div className="small muted">اختیاری. با لوگو، پالت رنگ هم می‌تونه خودکار ساخته بشه.</div>
+      <div className="row" style={{ alignItems: 'stretch' }}>
+        <div style={{ flex: 1 }}>
+          <Drop accept="image/*" onFiles={(f) => run('logo', async () => { await api.upload(p.id, { kind: 'logo', name: 'logo', mime: f[0].mime, data: f[0].data }); const pal = await paletteFromImage(f[0].data).catch(() => null); await reload(); onChanged(); if (pal && confirm('پالت رنگ از روی لوگوی جدید ساخته بشه؟')) await saveProject({ palette: pal }); }, 'لوگو ثبت شد')}>
+            {p.logoAssetId ? <img src={api.assetUrl(p.id, p.logoAssetId)} style={{ maxHeight: 70, maxWidth: '100%' }} /> : 'فایل لوگو رو اینجا بنداز (PNG شفاف بهتره)'}
+          </Drop>
+        </div>
+        {p.logoAssetId && <button className="btn sm ghost" onClick={() => run('rm', async () => { await api.deleteAsset(p.id, p.logoAssetId!); await reload(); })}>حذف لوگو</button>}
+      </div>
+    </div>
+  );
+}
+
+/** step 5: every episode, what is out of date, one button to build or refresh it */
+function Outputs({ p }: { p: ProjectFull }) {
+  const [parts, setParts] = useState<Record<string, BuildParts>>({});
+  const [stat, setStat] = useState<Record<string, EpisodeStatus>>({});
+  const [files, setFiles] = useState<Record<string, { name: string; size: number }[]>>({});
+  const [job, setJob] = useState<{ eid: string; j: Job | null; stage: string } | null>(null);
+  const toast = useToast();
+  const load = useCallback(async () => {
+    for (const e of p.episodes) {
+      const [st, fl] = await Promise.all([api.episodeStatus(p.id, e.id).catch(() => null), api.exports(p.id, e.id).catch(() => [])]);
+      if (st) { setStat((o) => ({ ...o, [e.id]: st })); setParts((o) => (o[e.id] ? o : { ...o, [e.id]: defaultParts(st) })); }
+      setFiles((o) => ({ ...o, [e.id]: fl }));
+    }
+  }, [p.id, p.episodes]);
+  useEffect(() => { void load(); }, [load]);
+  if (!p.episodes.length) return <div className="empty">اول در مرحلهٔ «۲. سناریو» یک قسمت بساز.</div>;
+  return (
+    <div className="col" style={{ gap: 16 }}>
+      <div className="small muted">برای هر قسمت می‌بینی چه چیزی قدیمی شده (دیالوگ تازه، شخصیت یا پالت عوض‌شده) و فقط همون بخش‌ها رو دوباره می‌سازی. خروجی هر قسمت: ویدیوی یوتیوب (۱۶:۹)، ریلز و شورتس (۹:۱۶)، کاورها، کپشن اینستاگرام، متن یوتیوب و زیرنویس.</div>
+      {[...p.episodes].sort((a, b) => a.number - b.number).map((e) => {
+        const st = stat[e.id] ?? null; const pt = parts[e.id] ?? defaultParts(st ?? undefined);
+        const vids = (files[e.id] ?? []).filter((f) => f.name.endsWith('.mp4'));
+        const covers = (files[e.id] ?? []).filter((f) => f.name.startsWith('cover-'));
+        const busy = job?.eid === e.id;
+        return (
+          <div key={e.id} className="card col">
+            <div className="row"><span className="chip">قسمت {fa(e.number)}</span><b>{e.title}</b>
+              {st && (st.lastExport ? <span className={'chip ' + (st.exportStale ? 'warn' : 'ok')}>{st.exportStale ? 'خروجی قدیمی شده' : 'خروجی به‌روز'}</span> : <span className="chip">خروجی نداره</span>)}
+              <div className="spacer" /><button className="btn sm" onClick={() => go({ page: 'episode', id: p.id, eid: e.id })}>باز کردن / ویرایش سناریو</button></div>
+            {busy && <StageProgress job={job!.j} stage={job!.stage} />}
+            <RefreshPanel pid={p.id} eid={e.id} status={st} parts={pt} setParts={(x) => setParts({ ...parts, [e.id]: x })} busy={!!job}
+              label={st?.lastExport ? 'به‌روزرسانی انتخاب‌شده‌ها' : 'ساخت کلیپ'}
+              onRun={() => { setJob({ eid: e.id, j: null, stage: '' }); buildEpisode(p.id, e.id, pt, (j, stage) => setJob(j ? { eid: e.id, j, stage } : null)).then((w) => { toast(w.length ? w.slice(0, 3).join(' · ') : 'آماده شد'); return load(); }).catch((er) => { toast((er as Error).message, true); setJob(null); }); }} />
+            {vids.length > 0 && (
+              <div className="row small" style={{ flexWrap: 'wrap' }}>
+                {vids.map((v) => <a key={v.name} className="btn sm" href={api.exportUrl(p.id, e.id, v.name, true)}>⬇ {v.name} ({fmtSize(v.size)})</a>)}
+                {covers.map((c) => <a key={c.name} className="chip" href={api.exportUrl(p.id, e.id, c.name, true)}>{c.name.replace('cover-', '').replace('.jpg', '')}</a>)}
+                <button className="btn sm ghost" onClick={() => go({ page: 'episode', id: p.id, eid: e.id })}>پیش‌نمایش و کپشن‌ها ←</button>
+              </div>)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

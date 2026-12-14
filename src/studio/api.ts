@@ -50,6 +50,7 @@ export const api = {
   voices: (p: string, e: string, force = false) => req<Job>('POST', `${E(p, e)}/voices`, { force }),
   backgrounds: (p: string, e: string, force = false) => req<Job>('POST', `${E(p, e)}/backgrounds`, { force }),
   export: (p: string, e: string, formats: FormatId[]) => req<Job>('POST', `${E(p, e)}/export`, { formats }),
+  episodeStatus: (p: string, e: string) => req<EpisodeStatus>('GET', `${E(p, e)}/status`),
   exports: (p: string, e: string) => req<{ name: string; size: number }[]>('GET', `${E(p, e)}/exports`),
   exportUrl: (p: string, e: string, f: string, download = false) => `/api${E(p, e)}/exports/${encodeURIComponent(f)}${download ? '?download=1' : `?v=${Date.now()}`}`,
   job: (id: string) => req<Job>('GET', `/jobs/${id}`),
@@ -69,6 +70,8 @@ export const api = {
   importRepo: (p: string, b: { url?: string; ref?: string; path?: string }) => req<Job>('POST', `${P(p)}/repo`, b),
   unlinkRepo: (p: string) => req<Project>('DELETE', `${P(p)}/repo`),
 };
+
+export interface EpisodeStatus { lines: number; voicesDone: number; voicesStale: number; backgroundsMissing: string[]; hasKeys: { gemini: boolean }; lastExport: number | null; exportStale: boolean; exported: string[] }
 
 export async function waitJob(job: Job, onUpdate: (j: Job) => void): Promise<Job> {
   let j = job;

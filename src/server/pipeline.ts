@@ -47,16 +47,28 @@ export async function nodeEnv(project: Project, ids: string[]): Promise<RenderEn
 export interface Progress { (p: number, msg: string): void }
 
 // ------------------------------------------------------------------ voices ----
-export async function generateVoices(pid: string, eid: string, onProgress: Progress, force = false) {
-  const project = getProject(pid); const ep = getEpisode(pid, eid);
+interface VoiceJob { key: string; text: string; speaker: string; emotion: string; intensity: number; delivery?: string; scene: string }
+/** lines whose voice is missing or out of date (text or the character's voice changed) + the keys still in use */
+export function voicePlan(project: Project, ep: Episode, force = false) {
   const parsed = parseScript(ep.script, project.kind);
-  const jobs: { key: string; text: string; speaker: string; emotion: string; intensity: number; delivery?: string; scene: string }[] = [];
+  const jobs: VoiceJob[] = []; const live = new Set<string>(); let lines = 0;
   parsed.scenes.forEach((sc, si) => sc.items.forEach((it, ii) => {
     if (it.kind !== 'line') return;
-    const k = lineKey(si, ii);
-    if (!force && ep.voices[k]?.text === it.text) return;
+    lines++;
+    const k = lineKey(si, ii); live.add(k);
+    const c = findCharacter(project.characters, it.speaker);
+    const cur = ep.voices[k];
+    if (!force && cur && cur.text === it.text && (!c || cur.voiceName === c.voice.voiceName)) return;
     jobs.push({ key: k, text: it.text, speaker: it.speaker, emotion: it.emotion ?? 'neutral', intensity: it.intensity ?? 0.4, delivery: it.delivery, scene: `${sc.location}، ${sc.timeOfDay}` });
   }));
+  return { jobs, live, lines };
+}
+
+export async function generateVoices(pid: string, eid: string, onProgress: Progress, force = false) {
+  const project = getProject(pid); const ep = getEpisode(pid, eid);
+  const { jobs, live } = voicePlan(project, ep, force);
+  // clips of lines that no longer exist in the script
+  for (const k of Object.keys(ep.voices)) if (!live.has(k)) { const old = ep.voices[k].assetId; project.assets = project.assets.filter((a) => a.id !== old || (fs.rmSync(assetPath(project, a), { force: true }), false)); delete ep.voices[k]; }
   const errors: string[] = [];
   let done = 0, ok = 0;
   if (jobs.length && !getSettings().geminiKeys.length) throw new Error('برای صداگذاری اول کلید Google AI Studio رو در «کلیدها و تنظیمات» وارد کن. (تا اون موقع پیش‌نمایش و خروجی با زمان‌بندی تخمینی و بدون دیالوگ ساخته می‌شه.)');
@@ -80,6 +92,23 @@ export async function generateVoices(pid: string, eid: string, onProgress: Progr
   if (jobs.length && !ok && errors.length) throw new Error(errors[0]);
   onProgress(1, errors.length ? `پایان با ${errors.length} خطا` : 'همه‌ی صداها ساخته شد');
   return { generated: ok, total: jobs.length, errors: [...new Set(errors)] };
+}
+
+// ------------------------------------------------------------------ status ----
+/** what is out of date for an episode: used by the UI to offer "refresh only what changed" */
+export function episodeStatus(pid: string, eid: string) {
+  const project = getProject(pid); const ep = getEpisode(pid, eid);
+  const { jobs, lines } = voicePlan(project, ep);
+  const parsed = parseScript(ep.script, project.kind);
+  const places = new Map<string, string>();
+  for (const sc of parsed.scenes) places.set(slugify(sc.location), sc.location);
+  const canGenerate = getSettings().cloudflare.length > 0; // without a token backgrounds are drawn by code at render time
+  const bgMissing = [...places].filter(([k, name]) => canGenerate && !project.locations[k] && analyzeLocation(name).preset !== 'studio').map(([, n]) => n);
+  const exps = listExports(pid, eid);
+  const dir = exportsDir(pid, eid);
+  const lastExport = exps.filter((f) => f.name.endsWith('.mp4')).reduce((m, f) => Math.max(m, fs.statSync(path.join(dir, f.name)).mtimeMs), 0);
+  const changedAt = Math.max(Date.parse(ep.updatedAt), Date.parse(project.updatedAt));
+  return { lines, voicesDone: lines - jobs.length, voicesStale: jobs.length, backgroundsMissing: bgMissing, hasKeys: { gemini: getSettings().geminiKeys.length > 0 }, lastExport: lastExport || null, exportStale: !!lastExport && changedAt > lastExport, exported: exps.filter((f) => f.name.endsWith('.mp4')).map((f) => f.name) };
 }
 
 // ------------------------------------------------------------- backgrounds ----

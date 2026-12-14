@@ -7,7 +7,7 @@ import type { Character, CharacterLook, ClipAnalysis, Expression, Project } from
 import { deriveStyle, scriptSkeleton } from '../core/style';
 import { createCharacter, findCharacter } from '../core/script/casting';
 import { slugify, uid, shade } from '../core/util';
-import { addAsset, getEpisode, getProject, projectDir, saveEpisode, saveProject } from './store';
+import { addAsset, assertAlive, getEpisode, getProject, projectDir, saveEpisode, saveProject } from './store';
 import { analyzeVideo } from './analyze/video';
 import { analyzeAudio } from './analyze/audio';
 import { cutout } from './analyze/cutout';
@@ -27,6 +27,7 @@ export function getReference(pid: string, rid: string): ClipAnalysis {
   return JSON.parse(fs.readFileSync(f, 'utf8'));
 }
 export function saveReference(pid: string, r: ClipAnalysis) {
+  assertAlive(pid);
   fs.mkdirSync(refDir(pid, r.id), { recursive: true });
   const tmp = refJson(pid, r.id) + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(r)); fs.renameSync(tmp, refJson(pid, r.id));
   return r;

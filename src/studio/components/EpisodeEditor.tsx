@@ -6,6 +6,7 @@ import { go } from '../App';
 import { Player } from './Player';
 import { ScriptHelp } from './ScriptHelp';
 import { ReferenceList } from './References';
+import { BuildParts, RefreshPanel, StageProgress, buildEpisode, defaultParts, useEpisodeStatus } from './Build';
 import { Drop, Progress, Seg, fa, fmtSize, useAction, useToast } from './ui';
 
 export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
@@ -19,9 +20,13 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
   const [audioUrl, setAudioUrl] = useState('');
   const [job, setJob] = useState<Job | null>(null);
   const [showHelp, setShowHelp] = useState(false);
-  const [outFormats, setOutFormats] = useState<FormatId[]>(['youtube', 'reel', 'shorts']);
   const [exportsList, setExports] = useState<{ name: string; size: number }[]>([]);
   const [tlError, setTlError] = useState<string | null>(null);
+  const [stage, setStage] = useState('');
+  const [parts, setParts] = useState<BuildParts>(() => defaultParts());
+  const [status, setStatus] = useEpisodeStatus(pid, eid, ep?.updatedAt);
+  const statusKey = useRef('');
+  useEffect(() => { if (status && statusKey.current !== JSON.stringify([status.voicesStale, status.backgroundsMissing])) { statusKey.current = JSON.stringify([status.voicesStale, status.backgroundsMissing]); setParts(defaultParts(status)); } }, [status]);
   const toast = useToast();
   const { busy, run } = useAction();
 
@@ -65,12 +70,14 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
     } finally { setJob(null); await refreshAll(); }
   }, ok);
 
-  /** voices → backgrounds → render, one after another */
-  const buildAll = async () => {
-    await runJob('v', () => api.voices(pid, eid), 'صداها آماده شد');
-    await runJob('b', () => api.backgrounds(pid, eid), 'پس‌زمینه‌ها آماده شد');
-    await runJob('x', () => api.export(pid, eid, outFormats), 'کلیپ آماده شد؛ پایین صفحه، بخش خروجی‌ها');
-  };
+  /** the chosen stages, one after another */
+  const buildAll = (pp: BuildParts = { ...parts, render: true }) => run('build', async () => {
+    if (dirty) await save();
+    const w = await buildEpisode(pid, eid, pp, (j, st) => { setJob(j); setStage(st); });
+    await refreshAll(); setStatus(await api.episodeStatus(pid, eid));
+    if (w.length) toast(w.slice(0, 3).join(' · '));
+  }, 'تمام شد؛ خروجی‌ها پایین صفحه‌ست');
+
   if (!project || !ep) return <div className="page">…</div>;
   const voicesDone = Object.keys(ep.voices).length;
   const lineCount = analysis?.stats.lines ?? 0;
@@ -83,7 +90,7 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
         <button className="btn ghost" onClick={() => go({ page: 'project', id: pid })}>→ {project.name}</button>
         <span className="chip">قسمت {fa(ep.number)}</span><h1>{ep.title}</h1>
         <div className="grow" />
-        <button className="btn primary" disabled={!!busy || !script.trim()} onClick={buildAll}>▶ ساخت کلیپ</button>
+        <button className="btn primary" disabled={!!busy || !script.trim()} onClick={() => void buildAll({ ...defaultParts(status ?? undefined), render: true })}>▶ ساخت کلیپ</button>
         <span className={'chip ' + (dirty ? 'warn' : 'ok')}>{dirty ? 'ذخیره نشده' : 'ذخیره شد'}</span>
         <button className="btn" disabled={!dirty} onClick={() => run('save', () => save())}>ذخیره و تحلیل</button>
       </div>
@@ -126,8 +133,13 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
           {tl && format !== 'youtube' && tl.duration > FORMATS[format].maxDuration && <div className="small" style={{ color: 'var(--warn)' }}>این قسمت از {fa(FORMATS[format].maxDuration)} ثانیه بلندتره؛ خروجی {FORMATS[format].label} کوتاه می‌شه.</div>}
 
           <div className="card col">
-            <h3>تولید</h3>
-            {job && <Progress value={job.progress} label={job.message} />}
+            <h3>تولید و به‌روزرسانی</h3>
+            <StageProgress job={job} stage={stage} />
+            <div className="small muted">اگه سناریو، شخصیت‌ها یا پالت عوض شده، فقط بخش‌هایی که لازم دارن رو تیک بزن و به‌روزرسانی کن؛ بقیه دست‌نخورده می‌مونن.</div>
+            <RefreshPanel pid={pid} eid={eid} status={status} parts={parts} setParts={setParts} busy={!!busy} onRun={() => void buildAll(parts)} />
+            <details style={{ borderTop: '1px solid var(--line)', paddingTop: 10 }}>
+              <summary className="small">مرحله‌به‌مرحله و پیش‌نمایش صدا</summary>
+              <div style={{ marginTop: 10 }}>
             <div className="grid g2">
               <div className="col" style={{ gap: 6 }}>
                 <b className="small">۱. صداگذاری (Google AI Studio)</b>
@@ -143,17 +155,9 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
                 <div className="row"><button className="btn" disabled={!!busy} onClick={() => runJob('b', () => api.backgrounds(pid, eid), 'پس‌زمینه‌ها آماده شد')}>ساخت پس‌زمینه‌ها</button></div>
               </div>
             </div>
-            <div className="col" style={{ gap: 6, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
-              <b className="small">۳. خروجی نهایی</b>
-              <div className="row">
-                {(['youtube', 'reel', 'shorts'] as FormatId[]).map((f) => (
-                  <label key={f} className="row small"><input type="checkbox" checked={outFormats.includes(f)} onChange={(e) => setOutFormats(e.target.checked ? [...outFormats, f] : outFormats.filter((x) => x !== f))} />{FORMATS[f].label}</label>
-                ))}
-                <div className="spacer" />
-                <button className="btn primary" disabled={!!busy || !outFormats.length} onClick={() => runJob('x', () => api.export(pid, eid, outFormats), 'خروجی آماده شد')}>رندر ویدیو + کاور + کپشن</button>
+            <span className="small dim">ویدیو H.264 با صدای AAC، بلندی ‎-14 LUFS؛ کاور یوتیوب و ریلز، کپشن اینستاگرام و زیرنویس SRT/VTT هم ساخته می‌شن (سبک زیرنویس در «برند و ساختار»).</span>
               </div>
-              <span className="small dim">ویدیو H.264 با صدای AAC، بلندی صدا استاندارد ‎-14 LUFS. کاور یوتیوب، کاور ریلز و پست، کپشن اینستاگرام و فایل زیرنویس SRT/VTT هم ساخته می‌شن (سبک زیرنویس در «برند و ساختار»).</span>
-            </div>
+            </details>
           </div>
 
           {exportsList.length > 0 && <Outputs pid={pid} eid={eid} videos={videos} covers={covers} files={exportsList} />}
@@ -245,7 +249,7 @@ function EpisodeInputs({ project, ep, script, setScript, onChanged }: { project:
       <div className="col" style={{ marginTop: 10 }}>
         <b className="small">کلیپ نمونه برای این قسمت</b>
         <span className="small muted">اگه می‌خوای این قسمت شبیه یک کلیپ خاص باشه، بده؛ تحلیل می‌شه و سبکش فقط روی همین قسمت اعمال می‌شه. بعد می‌تونی اسکلت سناریو رو از روی روندش بسازی.</span>
-        <ReferenceList project={project} episodeId={ep.id} refs={refs} onOpen={() => go({ page: 'project', id: project.id, tab: 'references' })} onChanged={() => void load()} />
+        <ReferenceList project={project} episodeId={ep.id} refs={refs} onOpen={() => go({ page: 'project', id: project.id, tab: 'sources' })} onChanged={() => void load()} />
         {refs.filter((r) => r.status === 'ready').map((r) => (
           <div key={r.id} className="row small"><span>{r.name}:</span>
             <button className="btn sm" onClick={() => run('sk', async () => { const { script: sk } = await api.skeleton(project.id, r.id, ep.title); setScript(script.trim() ? script.trimEnd() + '\n\n' + sk.split('\n').filter((l) => !/^(عنوان|قسمت):/.test(l)).join('\n') : sk); }, 'اسکلت به سناریو اضافه شد')}>افزودن اسکلت روند به سناریو</button>

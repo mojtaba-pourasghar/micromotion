@@ -112,7 +112,7 @@ export function Wizard({ onCreated }: { onCreated: (p: Project) => void }) {
     }
     setProg(null);
     onCreated(p);
-    if (clips.length || repo.url.trim()) go({ page: 'project', id: p.id, tab: 'references' });
+    if (clips.length || repo.url.trim()) go({ page: 'project', id: p.id, tab: 'sources' });
   }, 'پروژه ساخته شد');
 
   const steps = ['نام و نوع', 'پالت و لوگو', 'کلیپ‌های مرجع و ریپو', 'ساختار و سبک'];

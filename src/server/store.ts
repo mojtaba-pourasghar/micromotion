@@ -27,8 +27,11 @@ export function getProject(id: string): Project {
   if (!fs.existsSync(f)) throw Object.assign(new Error('project not found'), { status: 404 });
   return readJson<Project>(f);
 }
-export function saveProject(p: Project) { p.updatedAt = new Date().toISOString(); writeJson(path.join(projectDir(p.id), 'project.json'), p); return p; }
-export function deleteProject(id: string) { fs.rmSync(projectDir(id), { recursive: true, force: true }); }
+/** ids of deleted projects: a still-running job must not re-create their files */
+const removed = new Set<string>();
+export function assertAlive(pid: string) { if (removed.has(pid)) throw Object.assign(new Error('project deleted'), { status: 404 }); }
+export function saveProject(p: Project) { assertAlive(p.id); p.updatedAt = new Date().toISOString(); writeJson(path.join(projectDir(p.id), 'project.json'), p); return p; }
+export function deleteProject(id: string) { removed.add(id); fs.rmSync(projectDir(id), { recursive: true, force: true }); }
 
 export function listEpisodes(pid: string): Episode[] {
   const d = path.join(projectDir(pid), 'episodes');
@@ -40,12 +43,22 @@ export function getEpisode(pid: string, eid: string): Episode {
   if (!fs.existsSync(f)) throw Object.assign(new Error('episode not found'), { status: 404 });
   return readJson<Episode>(f);
 }
-export function saveEpisode(e: Episode) { e.updatedAt = new Date().toISOString(); writeJson(path.join(projectDir(e.projectId), 'episodes', e.id + '.json'), e); return e; }
-export function deleteEpisode(pid: string, eid: string) { fs.rmSync(path.join(projectDir(pid), 'episodes', safe(eid) + '.json'), { force: true }); }
+export function saveEpisode(e: Episode) { assertAlive(e.projectId); e.updatedAt = new Date().toISOString(); writeJson(path.join(projectDir(e.projectId), 'episodes', e.id + '.json'), e); return e; }
+/** removes the episode with everything it owns: voice clips, rendered outputs (its reference clips are removed by the caller) */
+export function deleteEpisode(pid: string, eid: string) {
+  try {
+    const ep = getEpisode(pid, eid); const pr = getProject(pid);
+    for (const v of Object.values(ep.voices ?? {})) removeAsset(pr, v.assetId);
+    saveProject(pr);
+  } catch { /* already gone */ }
+  fs.rmSync(path.join(projectDir(pid), 'episodes', safe(eid) + '.json'), { force: true });
+  fs.rmSync(exportsDir(pid, eid), { recursive: true, force: true });
+}
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg' };
 
 export function addAsset(p: Project, kind: AssetKind, name: string, mime: string, data: Buffer, source: Asset['source'], extra: Partial<Asset> = {}): Asset {
+  assertAlive(p.id);
   const id = 'a_' + uid();
   const ext = EXT[mime] ?? (mime.split('/')[1] || 'bin').replace(/[^a-z0-9]/g, '');
   const file = `${kind}/${id}.${ext}`;

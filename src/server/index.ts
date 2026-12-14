@@ -12,7 +12,7 @@ import { encodeWav } from '../core/audio/mix';
 import { slugify, uid } from '../core/util';
 import type { AssetKind, Character, Episode, FormatId, Project } from '../core/types';
 import * as store from './store';
-import { buildTimeline, exportEpisode, generateBackgrounds, generateVoices, listExports, mixEpisode, renderStill } from './pipeline';
+import { buildTimeline, exportEpisode, generateBackgrounds, episodeStatus, generateVoices, listExports, mixEpisode, renderStill } from './pipeline';
 import { ttsPrompt } from './providers';
 import { addReference, cropFigure, correctShot, deleteReference, getReference, listReferences, refDir, runAnalysis, skeletonOf, usePlate, useCandidate } from './references';
 import { importRepo, parseRepoUrl } from './repo';
@@ -96,7 +96,11 @@ route('PUT', '/api/projects/:p', (_q, _s, { p }, body) => {
   const next: Project = { ...cur, ...b, id: cur.id, assets: cur.assets, createdAt: cur.createdAt };
   return store.saveProject(next);
 });
-route('DELETE', '/api/projects/:p', (_q, _s, { p }) => { store.deleteProject(p); return { ok: true }; });
+route('DELETE', '/api/projects/:p', (_q, _s, { p }) => {
+  store.getProject(p);
+  for (const [id, j] of jobs) if (j.projectId === p) jobs.delete(id);
+  store.deleteProject(p); return { ok: true };
+});
 
 // characters
 route('POST', '/api/projects/:p/characters', (_q, _s, { p }, body) => {
@@ -125,7 +129,14 @@ route('POST', '/api/projects/:p/characters/:c/redesign', (_q, _s, { p, c }, body
   pr.characters[i] = { ...old, personality: desc, look, seed, ...(descChanged ? { role: fresh.role, age: fresh.age, gender: fresh.gender, voice: fresh.voice } : {}) };
   store.saveProject(pr); return pr.characters[i];
 });
-route('DELETE', '/api/projects/:p/characters/:c', (_q, _s, { p, c }) => { const pr = store.getProject(p); pr.characters = pr.characters.filter((x) => x.id !== c); store.saveProject(pr); return { ok: true }; });
+route('DELETE', '/api/projects/:p/characters/:c', (_q, _s, { p, c }) => {
+  const pr = store.getProject(p); const ch = pr.characters.find((x) => x.id === c);
+  // the character's own artwork goes with it
+  const ids = ch?.custom ? [...Object.values(ch.custom.expressions), ...Object.values(ch.custom.talking ?? {})] : [];
+  pr.characters = pr.characters.filter((x) => x.id !== c);
+  for (const id of new Set(ids)) store.removeAsset(pr, id as string);
+  store.saveProject(pr); return { ok: true };
+});
 route('POST', '/api/projects/:p/characters/:c/tts-preview', (_q, _s, { p, c }, body) => {
   const pr = store.getProject(p); const ch = pr.characters.find((x) => x.id === c); if (!ch) throw new HttpError(404, 'character not found');
   const b = body as { text?: string };
@@ -194,7 +205,11 @@ route('PUT', '/api/projects/:p/episodes/:e', (_q, _s, { p, e }, body) => {
   if (b.script !== undefined) { const pr = store.getProject(p); next.title = parseScript(b.script, pr.kind).title || next.title; syncCast(pr, b.script); store.saveProject(pr); }
   return store.saveEpisode(next);
 });
-route('DELETE', '/api/projects/:p/episodes/:e', (_q, _s, { p, e }) => { store.deleteEpisode(p, e); return { ok: true }; });
+route('DELETE', '/api/projects/:p/episodes/:e', (_q, _s, { p, e }) => {
+  for (const r of listReferences(p)) if (r.episodeId === e) deleteReference(p, r.id);
+  store.deleteEpisode(p, e); return { ok: true };
+});
+route('GET', '/api/projects/:p/episodes/:e/status', (_q, _s, { p, e }) => episodeStatus(p, e));
 route('GET', '/api/projects/:p/episodes/:e/timeline', (_q, _s, { p, e }) => buildTimeline(store.getProject(p), store.getEpisode(p, e)));
 route('GET', '/api/projects/:p/episodes/:e/publish', (_q, _s, { p, e }) => { const pr = store.getProject(p); return buildPublishPack(pr, buildTimeline(pr, store.getEpisode(p, e))); });
 route('GET', '/api/projects/:p/episodes/:e/audio.wav', (_q, res, { p, e }) => {

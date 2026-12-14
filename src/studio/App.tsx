@@ -49,7 +49,7 @@ export function App() {
           <button className={'nav' + (route.page === 'settings' ? ' on' : '')} onClick={() => go({ page: 'settings' })}>⚙ کلیدها و تنظیمات</button>
         </aside>
         <main className="main">
-          {route.page === 'home' && <Home projects={projects} />}
+          {route.page === 'home' && <Home projects={projects} onChanged={refresh} />}
           {route.page === 'new' && <Wizard onCreated={(p) => { refresh(); go({ page: 'project', id: p.id }); }} />}
           {route.page === 'settings' && <Settings />}
           {route.page === 'project' && <ProjectPage key={route.id} id={route.id} tab={route.tab} onChanged={refresh} />}
