@@ -278,10 +278,10 @@ function AssignFigure({ project, r, candId, onClose, onDone }: { project: Projec
             <label className="row small"><input type="checkbox" checked={talking} onChange={(e) => setTalking(e.target.checked)} /> نسخه دهان باز</label>
           </div>
           <div className="row">
-            <button className="btn primary" disabled={!!busy || (target === '__new' && !name.trim())} onClick={() => go('art')}>به‌عنوان طرح شخصیت</button>
-            <button className="btn" disabled={!!busy || (target === '__new' && !name.trim())} onClick={() => go('colors')}>فقط رنگ‌ها (طراحی با کد)</button>
+            <button className="btn primary" disabled={!!busy || (target === '__new' && !name.trim())} onClick={() => go('colors')}>رسم با کد از روی تصویر</button>
+            <button className="btn" disabled={!!busy || (target === '__new' && !name.trim())} onClick={() => go('art')}>همین تصویر (ثابت)</button>
           </div>
-          {c.kind !== 'figure' && <div className="small" style={{ color: 'var(--warn)' }}>این تصویر تمام‌قد نیست؛ برای طرح شخصیت بهتره یک فیگور کامل یا برش دستی از نمای باز استفاده کنی.</div>}
+          
         </div>
       </div>
     </div>
@@ -315,14 +315,14 @@ export function CharacterKit({ project, r, onDone }: { project: Project; r: Clip
   const best = [...new Set(people.map((c) => c.group))].map((g) => people.filter((c) => c.group === g)).sort((a, b) => b.length - a.length)
     .map((items) => [...items].sort((a, b) => (b.kind === 'figure' ? 1 : 0) - (a.kind === 'figure' ? 1 : 0) || b.heightRatio - a.heightRatio)[0]).slice(0, 8);
   const [names, setNames] = useState<Record<string, string>>({});
-  const [mode, setMode] = useState<'art' | 'colors'>('art');
+  const [mode, setMode] = useState<'art' | 'colors'>('colors');
   const { busy, run } = useAction();
   if (!best.length) return null;
   const chosen = best.filter((c) => names[c.id]?.trim());
   return (
     <div className="card col" style={{ borderColor: 'var(--brand)' }}>
       <h3>شخصیت‌های پروژه از روی این کلیپ</h3>
-      <div className="small muted">اسم هر شخصیتی که می‌خوای تو پروژه باشه رو زیرش بنویس؛ بقیه رو خالی بذار. «همین تصویر» دقیقاً همین طرح رو استفاده می‌کنه، «فقط رنگ‌ها» شخصیت رو با کد و با رنگ‌های همین کلیپ می‌کشه (متحرک‌تر). اسم‌ها باید با اسم‌های سناریو یکی باشن.</div>
+      <div className="small muted">اسم هر شخصیتی که می‌خوای تو پروژه باشه رو زیرش بنویس؛ بقیه رو خالی بذار. «رسم با کد از روی تصویر» (پیشنهادی): از روی خود تصویر پوست، مو یا روسری، عینک، چشم، کک‌ومک و رنگ لباس خونده می‌شه و شخصیت با کد کشیده می‌شه، پس مثل بقیهٔ شخصیت‌ها حرکت و لب‌خوانی داره. «همین تصویر» خودِ برش رو ثابت (بدون حرکت) استفاده می‌کنه. اسم‌ها باید با اسم‌های سناریو یکی باشن.</div>
       <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
         {best.map((c) => (
           <div key={c.id} className="col" style={{ alignItems: 'center', gap: 6, width: 150 }}>
@@ -332,7 +332,7 @@ export function CharacterKit({ project, r, onDone }: { project: Project; r: Clip
         ))}
       </div>
       <div className="row">
-        <Seg value={mode} onChange={setMode} options={[['art', 'همین تصویر'], ['colors', 'فقط رنگ‌ها (طراحی با کد)']]} />
+        <Seg value={mode} onChange={setMode} options={[['colors', 'رسم با کد از روی تصویر'], ['art', 'همین تصویر (ثابت)']]} />
         <button className="btn primary" disabled={!chosen.length || !!busy} onClick={() => run('kit', async () => {
           for (const c of chosen) {
             const nm = names[c.id].trim();
@@ -351,7 +351,7 @@ export function RefPicker({ project, character, onDone }: { project: Project; ch
   const [refs, setRefs] = useState<ClipAnalysis[]>([]);
   const [pick, setPick] = useState<{ rid: string; cid: string } | null>(null);
   const [expr, setExpr] = useState<Expression>('neutral');
-  const [mode, setMode] = useState<'art' | 'colors'>('art');
+  const [mode, setMode] = useState<'art' | 'colors'>('colors');
   const { busy, run } = useAction();
   useEffect(() => { void api.references(project.id).then((rs) => setRefs(rs.filter((r) => r.status === 'ready'))).catch(() => {}); }, [project.id]);
   const people = refs.flatMap((r) => r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1).map((c) => ({ r, c })));
@@ -369,7 +369,7 @@ export function RefPicker({ project, character, onDone }: { project: Project; ch
       {pick && (
         <div className="row">
           <select className="input" style={{ maxWidth: 160 }} value={expr} onChange={(e) => setExpr(e.target.value as Expression)}>{EXPRS.map((x) => <option key={x} value={x}>{EMOTION_FA[x] ?? x}</option>)}</select>
-          <Seg value={mode} onChange={setMode} options={[['art', 'همین تصویر'], ['colors', 'فقط رنگ‌ها']]} />
+          <Seg value={mode} onChange={setMode} options={[['colors', 'رسم با کد از روی تصویر'], ['art', 'همین تصویر (ثابت)']]} />
           <button className="btn primary" disabled={!!busy} onClick={() => run('pk', async () => { await api.useFigure(project.id, pick.rid, pick.cid, { characterId: character.id, expression: expr, talking: false, mode }); setPick(null); onDone(); }, `ظاهر «${character.name}» از کلیپ ساخته شد`)}>اعمال روی {character.name}</button>
         </div>
       )}

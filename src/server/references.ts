@@ -7,6 +7,7 @@ import type { Character, CharacterLook, ClipAnalysis, Expression, Project } from
 import { deriveStyle, scriptSkeleton } from '../core/style';
 import { createCharacter, findCharacter } from '../core/script/casting';
 import { slugify, uid, shade } from '../core/util';
+import { fitLook } from './analyze/fit';
 import { addAsset, assertAlive, getEpisode, getProject, projectDir, saveEpisode, saveProject } from './store';
 import { analyzeVideo } from './analyze/video';
 import { analyzeAudio } from './analyze/audio';
@@ -111,7 +112,11 @@ export async function useCandidate(pid: string, rid: string, candId: string, o: 
   const p = getProject(pid);
   let ch: Character | undefined = o.characterId ? p.characters.find((x) => x.id === o.characterId) : o.name ? findCharacter(p.characters, o.name) : undefined;
   if (!ch) { if (!o.name) throw new Error('نام شخصیت لازم است'); ch = createCharacter(o.name, o.description ?? '', p.palette, p.characterStyle, p.characters); p.characters.push(ch); }
-  if (o.mode === 'colors') ch.look = lookFromColors(c.colors, ch.look);
+  if (o.mode === 'colors') {
+    // redraw by code, fitted to the picture (face, hair/scarf, glasses, eyes, clothes read from pixels)
+    try { ch.look = await fitLook(path.join(refDir(pid, rid), c.file), ch.look); } catch { ch.look = lookFromColors(c.colors, ch.look); }
+    ch.custom = undefined;
+  }
   else {
     const a = addAsset(p, 'character', `${ch.name}-${o.expression ?? 'neutral'}`, 'image/png', fs.readFileSync(path.join(refDir(pid, rid), c.file)), 'reference', { credit: r.name });
     const ex = o.expression ?? 'neutral';
