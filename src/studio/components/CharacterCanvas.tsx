@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import type { Character, Expression, Project } from '../../core/types';
 import { drawCharacter, charHeight, hasBody, type ImageLike } from '../../core/characters/draw';
 import { POSES, EXPRESSIONS, animatePose, blinkAt } from '../../core/characters/rig';
@@ -8,9 +8,11 @@ const imgs = new Map<string, HTMLImageElement>();
 function img(url: string) { let i = imgs.get(url); if (!i) { i = new Image(); i.src = url; imgs.set(url, i); } return i.complete && i.naturalWidth ? (i as unknown as ImageLike) : undefined; }
 
 /** live preview of a project character, drawn by the same rig as the renderer */
-export function CharacterCanvas({ project, c, expression = 'neutral', pose = 'idle', talking = false, height = 360 }: { project: Project; c: Character; expression?: Expression; pose?: keyof typeof POSES; talking?: boolean; height?: number }) {
+export function CharacterCanvas({ project, c, expression = 'neutral', pose = 'idle', talking = false, height = 360, overrideImage }: { project: Project; c: Character; expression?: Expression; pose?: keyof typeof POSES; talking?: boolean; height?: number; overrideImage?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const shown = useMemo(() => (overrideImage ? { ...c, custom: { expressions: { neutral: 'preview' } } } as Character : c),[c, overrideImage]); // live preview of a picked cut-out before it is applied
   useEffect(() => {
+    const c = shown;
     const cv = ref.current!; const ctx = cv.getContext('2d')!;
     const W = Math.round(height * 0.8), H = height, dpr = Math.min(2, window.devicePixelRatio || 1);
     cv.width = W * dpr; cv.height = H * dpr;
@@ -24,7 +26,7 @@ export function CharacterCanvas({ project, c, expression = 'neutral', pose = 'id
         const talk = talking ? 1 : 0;
         const expr = c.custom?.expressions[expression] ?? c.custom?.expressions.neutral;
         const tk = c.custom?.talking?.[expression] ?? c.custom?.talking?.neutral;
-        const custom = c.custom ? { base: expr ? img(api.assetUrl(project.id, expr)) : undefined, talk: tk ? img(api.assetUrl(project.id, tk)) : undefined } : undefined;
+        const custom = overrideImage ? { base: img(overrideImage), talk: undefined } : c.custom ? { base: expr ? img(api.assetUrl(project.id, expr)) : undefined, talk: tk ? img(api.assetUrl(project.id, tk)) : undefined } : undefined;
         drawCharacter(ctx, c, {
           pose: animatePose(POSES[pose], pose, time, talk, c.seed), poseName: pose, expr: EXPRESSIONS[expression],
           mouth: talking ? 0.5 + 0.5 * Math.sin(time * 17) * Math.sin(time * 5.3) : 0, blink: blinkAt(time, c.seed), facing: 1, item: null, time, talking: talk, bob: 0,
@@ -40,6 +42,6 @@ export function CharacterCanvas({ project, c, expression = 'neutral', pose = 'id
     };
     frame();
     return () => cancelAnimationFrame(raf);
-  }, [project.id, c, expression, pose, talking, height]);
+  }, [project.id, shown, expression, pose, talking, height, overrideImage]);
   return <canvas ref={ref} className="charcv" style={{ height, width: 'auto', maxWidth: '100%' }} />;
 }

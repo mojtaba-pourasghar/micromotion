@@ -14,7 +14,7 @@ import type { AssetKind, Character, Episode, FormatId, Project } from '../core/t
 import * as store from './store';
 import { buildTimeline, exportEpisode, generateBackgrounds, episodeStatus, generateVoices, listExports, mixEpisode, renderStill } from './pipeline';
 import { ttsPrompt } from './providers';
-import { addReference, cropFigure, correctShot, deleteReference, getReference, listReferences, refDir, runAnalysis, skeletonOf, usePlate, useCandidate } from './references';
+import { addReference, cropFigure, correctShot, deleteReference, getReference, listReferences, refDir, runAnalysis, skeletonOf, usePlate, useCandidate, autoAssign } from './references';
 import { importRepo, parseRepoUrl } from './repo';
 import { toWav } from './analyze/media';
 import { subtitleOf } from '../core/overlays';
@@ -259,6 +259,7 @@ route('POST', '/api/projects/:p/references/:r/reanalyze', (_q, _s, { p, r }) => 
 route('PUT', '/api/projects/:p/references/:r/shots/:i', (_q, _s, { p, r, i }, body) => correctShot(p, r, +i, body as never));
 route('POST', '/api/projects/:p/references/:r/plates/:id/use', (_q, _s, { p, r, id }, body) => usePlate(p, r, id, (body as { location: string }).location));
 route('POST', '/api/projects/:p/references/:r/figures/:id/use', (_q, _s, { p, r, id }, body) => useCandidate(p, r, id, body as never));
+route('POST', '/api/projects/:p/references/:r/auto-assign', (_q, _s, { p, r }) => autoAssign(p, r));
 route('POST', '/api/projects/:p/references/:r/crop', (_q, _s, { p, r }, body) => { const b = body as { shot: number; box: [number, number, number, number] }; return cropFigure(p, r, b.shot, b.box); });
 route('GET', '/api/projects/:p/references/:r/skeleton', (req, _s, { p, r }) => ({ script: skeletonOf(p, r, new URL(req.url!, 'http://x').searchParams.get('title') ?? undefined) }));
 route('POST', '/api/projects/:p/references/:r/apply', (_q, _s, { p, r }, body) => {

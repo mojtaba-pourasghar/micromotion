@@ -6,12 +6,15 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import type { Character, CharacterLook, ClipAnalysis, Expression, Project } from '../core/types';
 import { deriveStyle, scriptSkeleton } from '../core/style';
 import { createCharacter, findCharacter } from '../core/script/casting';
-import { slugify, uid, shade } from '../core/util';
+import { slugify, uid } from '../core/util';
 import { addAsset, assertAlive, getEpisode, getProject, projectDir, saveEpisode, saveProject } from './store';
 import { analyzeVideo } from './analyze/video';
 import { analyzeAudio } from './analyze/audio';
 import { cutout } from './analyze/cutout';
-import { hex, kmeans, rgbToHsl } from './analyze/dspx';
+import { hex, kmeans } from './analyze/dspx';
+import { lookFromColors } from '../core/characters/lookFromColors';
+import { paletteDistance } from './analyze/cutout';
+import { removeAsset } from './store';
 
 export const refDir = (pid: string, rid: string) => path.join(projectDir(pid), 'references', rid.replace(/[^\w-]/g, ''));
 const refJson = (pid: string, rid: string) => path.join(refDir(pid, rid), 'analysis.json');
@@ -33,8 +36,16 @@ export function saveReference(pid: string, r: ClipAnalysis) {
   return r;
 }
 export function deleteReference(pid: string, rid: string) {
+  const r = (() => { try { return getReference(pid, rid); } catch { return null; } })();
+  const p = getProject(pid);
+  // everything taken from this clip goes with it: cut-out art, backgrounds, characters made from it, learned subtitle look
+  const mine = (a: { source: string; ref?: string; credit?: string }) => a.source === 'reference' && (a.ref === rid || (!a.ref && !!r && a.credit === r.name));
+  for (const a of p.assets.filter(mine)) removeAsset(p, a.id);
+  p.characters = p.characters.filter((c) => !(c.fromRef?.ref === rid && c.fromRef.created));
+  for (const c of p.characters) if (c.fromRef?.ref === rid) { if (c.fromRef.lookBefore) c.look = c.fromRef.lookBefore; delete c.fromRef; }
+  if (r?.subtitle && p.subtitle?.detected && JSON.stringify(p.subtitle) === JSON.stringify(r.subtitle)) p.subtitle = undefined;
   fs.rmSync(refDir(pid, rid), { recursive: true, force: true });
-  const p = getProject(pid); p.references = (p.references ?? []).filter((x) => x !== rid); restyleProject(p); saveProject(p);
+  p.references = (p.references ?? []).filter((x) => x !== rid); restyleProject(p); saveProject(p);
 }
 
 /** register a video (already on disk at `src`, moved in) as a reference */
@@ -72,7 +83,8 @@ export async function runAnalysis(pid: string, rid: string, onProgress: (p: numb
     else restyleProject(p);
     if (done.subtitle && (!p.subtitle || p.subtitle.detected)) p.subtitle = done.subtitle;
     saveProject(p);
-    onProgress(1, 'تحلیل کلیپ تمام شد');
+    const auto = await autoAssign(pid, rid).catch(() => null); // the exact figures land on the matching characters by themselves
+    onProgress(1, auto?.applied.length ? `تحلیل تمام شد؛ ${auto.applied.length} شخصیت خودکار از کلیپ ساخته/به‌روز شد` : 'تحلیل کلیپ تمام شد');
     return { id: rid, shots: done.shots.length, figures: done.candidates.length, plates: done.plates.length };
   } catch (e) {
     saveReference(pid, { ...r, status: 'error', error: String((e as Error).message) });
@@ -91,32 +103,28 @@ export async function usePlate(pid: string, rid: string, plateId: string, locati
   const r = getReference(pid, rid); const pl = r.plates.find((x) => x.id === plateId) ?? (plateId.startsWith('shot-') ? { file: plateId + '.jpg' } : null);
   if (!pl) throw new Error('plate not found');
   const p = getProject(pid);
-  const a = addAsset(p, 'background', location, 'image/jpeg', fs.readFileSync(path.join(refDir(pid, rid), pl.file)), 'reference', { credit: r.name });
+  const a = addAsset(p, 'background', location, 'image/jpeg', fs.readFileSync(path.join(refDir(pid, rid), pl.file)), 'reference', { credit: r.name, ref: rid });
   p.locations[slugify(location)] = a.id; saveProject(p);
   return a;
 }
 
-/** derive procedural look colours from a cut-out's colours */
-export function lookFromColors(colors: string[], base: CharacterLook): CharacterLook {
-  const info = colors.map((h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); const [hh, s, l] = rgbToHsl(r, g, b); return { h, hh, s, l }; });
-  const skin = info.find((c) => c.hh >= 10 && c.hh <= 40 && c.s > 0.2 && c.s < 0.75 && c.l > 0.45 && c.l < 0.9);
-  const rest = info.filter((c) => c !== skin && c.l > 0.08 && c.l < 0.95);
-  const outfit = rest.sort((a, b) => b.s - a.s)[0];
-  const hair = rest.filter((c) => c !== outfit).sort((a, b) => a.l - b.l)[0];
-  return { ...base, ...(skin ? { skin: skin.h } : {}), ...(outfit ? { outfitColor: outfit.h, outfitColor2: shade(outfit.h, -0.25) } : {}), ...(hair ? { hair: hair.h } : {}) };
-}
+export { lookFromColors };
 
 export async function useCandidate(pid: string, rid: string, candId: string, o: { characterId?: string; name?: string; description?: string; expression?: Expression; talking?: boolean; mode: 'art' | 'colors' }) {
   const r = getReference(pid, rid); const c = r.candidates.find((x) => x.id === candId); if (!c) throw new Error('figure not found');
   const p = getProject(pid);
   let ch: Character | undefined = o.characterId ? p.characters.find((x) => x.id === o.characterId) : o.name ? findCharacter(p.characters, o.name) : undefined;
-  if (!ch) { if (!o.name) throw new Error('نام شخصیت لازم است'); ch = createCharacter(o.name, o.description ?? '', p.palette, p.characterStyle, p.characters); p.characters.push(ch); }
+  let created = false;
+  if (!ch) { if (!o.name) throw new Error('نام شخصیت لازم است'); ch = createCharacter(o.name, o.description ?? '', p.palette, p.characterStyle, p.characters); p.characters.push(ch); created = true; }
+  ch.fromRef = ch.fromRef?.ref === rid ? ch.fromRef : { ref: rid, created, lookBefore: created ? undefined : structuredClone(ch.look) };
   if (o.mode === 'colors') ch.look = lookFromColors(c.colors, ch.look);
   else {
-    const a = addAsset(p, 'character', `${ch.name}-${o.expression ?? 'neutral'}`, 'image/png', fs.readFileSync(path.join(refDir(pid, rid), c.file)), 'reference', { credit: r.name });
+    const a = addAsset(p, 'character', `${ch.name}-${o.expression ?? 'neutral'}`, 'image/png', fs.readFileSync(path.join(refDir(pid, rid), c.file)), 'reference', { credit: r.name, ref: rid });
     const ex = o.expression ?? 'neutral';
     ch.custom ??= { expressions: {} };
+    const prev = o.talking ? ch.custom.talking?.[ex] : ch.custom.expressions[ex];
     if (o.talking) { ch.custom.talking ??= {}; ch.custom.talking[ex] = a.id; } else ch.custom.expressions[ex] = a.id;
+    const old = prev && p.assets.find((x) => x.id === prev); if (old && old.source === 'reference') removeAsset(p, old.id); // art from an earlier analysis is replaced
     if (!ch.custom.expressions.neutral) ch.custom.expressions.neutral = a.id;
   }
   saveProject(p);
@@ -158,3 +166,32 @@ export function correctShot(pid: string, rid: string, i: number, patch: Partial<
 }
 
 export const skeletonOf = (pid: string, rid: string, title?: string) => scriptSkeleton(getReference(pid, rid), title);
+
+/**
+ * Match the clip's people to the project's characters by colour (skin, hair, clothes, scarf) and apply the exact
+ * cut-out automatically. One character per clip person; weak matches are left alone.
+ */
+export async function autoAssign(pid: string, rid: string, maxDist = 110) {
+  const r = getReference(pid, rid); const p = getProject(pid);
+  const people = r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1);
+  const groups = [...new Set(people.map((c) => c.group))].map((g) => {
+    const items = people.filter((c) => c.group === g);
+    const best = [...items].sort((a, b) => (b.kind === 'figure' ? 1 : 0) - (a.kind === 'figure' ? 1 : 0) || b.heightRatio - a.heightRatio)[0];
+    return { g, best, n: items.length, colors: best.colors };
+  });
+  const pairs: { ci: number; gi: number; d: number }[] = [];
+  p.characters.forEach((ch, ci) => {
+    if (ch.custom && !ch.fromRef) return; // the owner's own art is never replaced
+    const l = ch.look; const mine = [l.skin, l.hair, l.outfitColor, l.outfitColor2, l.headwearColor].filter((x): x is string => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x));
+    groups.forEach((g, gi) => pairs.push({ ci, gi, d: paletteDistance(mine, g.colors) }));
+  });
+  pairs.sort((a, b) => a.d - b.d);
+  const doneC = new Set<number>(), doneG = new Set<number>(); const applied: { character: string; figure: string; distance: number }[] = [];
+  for (const x of pairs) {
+    if (x.d > maxDist || doneC.has(x.ci) || doneG.has(x.gi)) continue;
+    doneC.add(x.ci); doneG.add(x.gi);
+    const ch = await useCandidate(pid, rid, groups[x.gi].best.id, { characterId: p.characters[x.ci].id, expression: 'neutral', talking: false, mode: 'art' });
+    applied.push({ character: ch.name, figure: groups[x.gi].best.id, distance: Math.round(x.d) });
+  }
+  return { applied, unmatchedFigures: groups.length - doneG.size };
+}

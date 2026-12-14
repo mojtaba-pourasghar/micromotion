@@ -45,6 +45,8 @@ export interface Asset {
   duration?: number;
   source: 'upload' | 'cloudflare' | 'freesound' | 'gemini' | 'generated' | 'reference' | 'repo';
   credit?: string;
+  /** reference clip this asset was extracted from (deleted together with the clip) */
+  ref?: string;
   createdAt: string;
 }
 
@@ -115,6 +117,8 @@ export interface Character {
   look: CharacterLook;
   voice: VoiceSpec;
   custom?: CustomArt;    // user designed artwork replaces procedural drawing
+  /** taken from a reference clip: undone when that clip is deleted */
+  fromRef?: { ref: string; created: boolean; lookBefore?: CharacterLook };
   /** a group that speaks as one (e.g. «میمون‌ها»): number of members drawn on stage */
   group?: number;
   seed: number;

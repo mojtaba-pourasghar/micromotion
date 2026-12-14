@@ -3,6 +3,8 @@ import type { CameraMove, ClipAnalysis, ClipTransition, Expression, Project, Sho
 import { IMPORT_FA, type ImportKind } from '../../core/importer';
 import { EMOTION_FA } from '../../core/script/emotion';
 import { api, uploadReference, type Job } from '../api';
+import { CharacterCanvas } from './CharacterCanvas';
+import { lookFromColors } from '../../core/characters/lookFromColors';
 import { Drop, PaletteBar, Progress, Seg, fa, useAction, useToast } from './ui';
 
 export const SCALE_FA: Record<ShotScale, string> = { wide: 'باز', medium: 'مدیوم', closeup: 'نزدیک', xcu: 'خیلی نزدیک', unknown: '؟' };
@@ -88,6 +90,11 @@ references/clip-01.mp4  (analysed as reference clips)`}</pre>
 export function ReferenceList({ project, episodeId, refs, onOpen, onChanged }: { project: Project; episodeId?: string; refs: ClipAnalysis[]; onOpen: (id: string) => void; onChanged: () => void }) {
   const [up, setUp] = useState<{ name: string; p: number } | null>(null);
   const toast = useToast();
+  const delRef = async (r: ClipAnalysis) => {
+    if (!confirm(`کلیپ «${r.name}» و همهٔ چیزهایی که ازش درآمده حذف بشه؟\n\n• فایل کلیپ، نماها، فیگورها و پس‌زمینه‌های بریده‌شده\n• شخصیت‌هایی که از این کلیپ ساخته شدن (بقیه به ظاهر قبلی برمی‌گردن)\n• سبک و زیرنویس یادگرفته‌شده\n\nبرگشت ندارد.`)) return;
+    try { await api.deleteReference(project.id, r.id); toast('کلیپ و داده‌هاش حذف شد'); } catch (e) { toast((e as Error).message, true); }
+    onChanged();
+  };
   const upload = async (files: File[]) => {
     for (const f of files) {
       try { setUp({ name: f.name, p: 0 }); await uploadReference(project.id, f, (p) => setUp({ name: f.name, p }), episodeId); }
@@ -109,6 +116,7 @@ export function ReferenceList({ project, episodeId, refs, onOpen, onChanged }: {
                 {r.status === 'analyzing' ? <span className="chip warn">در حال تحلیل</span> : r.status === 'error' ? <span className="chip err" title={r.error}>خطا</span> : <span className="chip ok">{fa(r.shots.length)} نما</span>}</div>
               {r.status === 'ready' && <div className="small muted">{r.meta.aspect} · {sec(r.meta.duration)} · میانگین نما {sec(r.stats.avgShot)} · {fa(r.candidates.filter((c) => c.kind === 'figure').length)} فیگور</div>}
               {r.status === 'error' && <div className="small" style={{ color: 'var(--err)' }}>{r.error}</div>}
+              <button className="btn sm danger" style={{ marginTop: 6 }} onClick={(e) => { e.stopPropagation(); void delRef(r); }}>حذف کلیپ و همهٔ داده‌هایش</button>
             </div>
           ))}
         </div>
@@ -133,7 +141,7 @@ export function ReferenceView({ project, rid, onBack, onProject, onNewEpisode }:
     <div className="col" style={{ gap: 16 }}>
       <div className="row"><button className="btn ghost" onClick={onBack}>→ کلیپ‌ها</button><h2>{r.name}</h2><div className="spacer" />
         <button className="btn sm" disabled={!!busy} onClick={() => run('re', async () => { await api.reanalyze(project.id, r.id); onBack(); }, 'تحلیل دوباره شروع شد')}>تحلیل دوباره</button>
-        <button className="btn sm danger" onClick={() => confirm('این کلیپ مرجع حذف بشه؟') && run('d', async () => { await api.deleteReference(project.id, r.id); onProject(); onBack(); })}>حذف</button></div>
+        <button className="btn sm danger" onClick={() => confirm('این کلیپ و همهٔ داده‌های استخراج‌شده ازش (فیگورها، پس‌زمینه‌ها، شخصیت‌های ساخته‌شده از اون، سبک) حذف بشه؟') && run('d', async () => { await api.deleteReference(project.id, r.id); onProject(); onBack(); })}>حذف</button></div>
 
       <div className="grid g3">
         <div className="card col">
@@ -317,11 +325,13 @@ export function CharacterKit({ project, r, onDone }: { project: Project; r: Clip
   const [names, setNames] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<'art' | 'colors'>('art');
   const { busy, run } = useAction();
+  const toast = useToast();
   if (!best.length) return null;
   const chosen = best.filter((c) => names[c.id]?.trim());
   return (
     <div className="card col" style={{ borderColor: 'var(--brand)' }}>
       <h3>شخصیت‌های پروژه از روی این کلیپ</h3>
+      <div className="row"><button className="btn primary" disabled={!!busy} onClick={() => run('auto', async () => { const o = await api.autoAssign(project.id, r.id); onDone(); toast(o.applied.length ? `روی ${fa(o.applied.length)} شخصیت اعمال شد: ${o.applied.map((x) => x.character).join('، ')}` : 'هیچ شخصیتی با رنگ‌های این کلیپ جور درنیامد؛ پایین دستی اسم بده', !o.applied.length); })}>⚡ اعمال خودکار روی شخصیت‌های پروژه</button><span className="small muted">هر آدمِ کلیپ با نزدیک‌ترین شخصیت پروژه (از روی رنگ پوست، مو و لباس) جور می‌شه و تصویر دقیقش خودکار گذاشته می‌شه.</span></div>
       <div className="small muted">اسم هر شخصیتی که می‌خوای تو پروژه باشه رو زیرش بنویس؛ بقیه رو خالی بذار. «همین تصویر» دقیقاً همین طرح رو استفاده می‌کنه، «فقط رنگ‌ها» شخصیت رو با کد و با رنگ‌های همین کلیپ می‌کشه (متحرک‌تر). اسم‌ها باید با اسم‌های سناریو یکی باشن.</div>
       <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
         {best.map((c) => (
@@ -366,6 +376,9 @@ export function RefPicker({ project, character, onDone }: { project: Project; ch
             style={{ height: 110, maxWidth: 110, objectFit: 'contain', cursor: 'pointer', borderRadius: 8, outline: on ? '3px solid var(--brand)' : '1px solid var(--line)', background: 'repeating-conic-gradient(#2a2540 0 25%, #1c1829 0 50%) 0 0/16px 16px' }} />;
         })}
       </div>
+      {pick && (() => { const ch = project.characters.find((x) => x.id === character.id); const cand = refs.find((x) => x.id === pick.rid)?.candidates.find((x) => x.id === pick.cid); if (!ch || !cand) return null;
+        const shown = mode === 'colors' ? { ...ch, look: lookFromColors(cand.colors, ch.look) } : ch;
+        return <div className="row" style={{ alignItems: 'center' }}><CharacterCanvas project={project} c={shown} expression={expr} height={220} overrideImage={mode === 'art' ? api.refFile(project.id, pick.rid, cand.file) : undefined} /><span className="small muted">پیش‌نمایش زنده: همین‌طور که حالت و روش رو عوض می‌کنی روی شخصیت دیده می‌شه؛ تا «ثبت» نزنی چیزی ذخیره نمی‌شه.</span></div>; })()}
       {pick && (
         <div className="row">
           <select className="input" style={{ maxWidth: 160 }} value={expr} onChange={(e) => setExpr(e.target.value as Expression)}>{EXPRS.map((x) => <option key={x} value={x}>{EMOTION_FA[x] ?? x}</option>)}</select>
