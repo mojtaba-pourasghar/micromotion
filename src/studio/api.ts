@@ -64,6 +64,7 @@ export const api = {
   usePlate: (p: string, r: string, id: string, location: string) => req<Asset>('POST', `${P(p)}/references/${r}/plates/${id}/use`, { location }),
   useFigure: (p: string, r: string, id: string, b: { characterId?: string; name?: string; description?: string; expression?: Expression; talking?: boolean; mode: 'art' | 'colors' }) => req<Character>('POST', `${P(p)}/references/${r}/figures/${id}/use`, b),
   autoAssign: (p: string, r: string) => req<{ applied: { character: string; figure: string; distance: number }[]; unmatchedFigures: number }>('POST', `${P(p)}/references/${r}/auto-assign`),
+  cast: (p: string, r: string) => req<{ applied: { character: string; role: string; created: boolean }[]; via: 'gemini' | 'colors' }>('POST', `${P(p)}/references/${r}/cast`),
   crop: (p: string, r: string, shot: number, box: [number, number, number, number]) => req<ClipAnalysis['candidates'][number]>('POST', `${P(p)}/references/${r}/crop`, { shot, box }),
   skeleton: (p: string, r: string, title?: string) => req<{ script: string }>('GET', `${P(p)}/references/${r}/skeleton${title ? `?title=${encodeURIComponent(title)}` : ''}`),
   applyRef: (p: string, r: string, b: { palette?: boolean; subtitle?: boolean }) => req<Project>('POST', `${P(p)}/references/${r}/apply`, b),

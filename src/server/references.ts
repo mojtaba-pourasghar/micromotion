@@ -16,6 +16,9 @@ import { hex, kmeans } from './analyze/dspx';
 import { lookFromColors } from '../core/characters/lookFromColors';
 import { paletteDistance } from './analyze/cutout';
 import { removeAsset } from './store';
+import { geminiVision } from './providers';
+import { castVoice } from '../core/script/casting';
+import type { Role } from '../core/types';
 
 export const refDir = (pid: string, rid: string) => path.join(projectDir(pid), 'references', rid.replace(/[^\w-]/g, ''));
 const refJson = (pid: string, rid: string) => path.join(refDir(pid, rid), 'analysis.json');
@@ -86,8 +89,9 @@ export async function runAnalysis(pid: string, rid: string, onProgress: (p: numb
     else restyleProject(p);
     if (done.subtitle && (!p.subtitle || p.subtitle.detected)) p.subtitle = done.subtitle;
     saveProject(p);
-    const auto = await autoAssign(pid, rid).catch(() => null); // the exact figures land on the matching characters by themselves
-    onProgress(1, auto?.applied.length ? `تحلیل تمام شد؛ ${auto.applied.length} شخصیت خودکار از کلیپ ساخته/به‌روز شد` : 'تحلیل کلیپ تمام شد');
+    onProgress(0.95, 'شناسایی شخصیت‌ها و ساختن نسخهٔ کدی‌شان');
+    const cast = await castFromClip(pid, rid).catch((e) => ({ applied: [], via: 'error', error: String((e as Error).message) }));
+    onProgress(1, cast.applied.length ? `تحلیل تمام شد؛ ${cast.applied.length} شخصیت از کلیپ با کد ساخته/به‌روز شد` : 'تحلیل کلیپ تمام شد');
     return { id: rid, shots: done.shots.length, figures: done.candidates.length, plates: done.plates.length };
   } catch (e) {
     saveReference(pid, { ...r, status: 'error', error: String((e as Error).message) });
@@ -209,4 +213,89 @@ export async function autoAssign(pid: string, rid: string, maxDist = 110) {
     applied.push({ character: ch.name, figure: g.best.id, distance: 0, created: true });
   }
   return { applied, unmatchedFigures: 0 };
+}
+
+// ---------------------------------------------------------------- cast from clip ----
+const ROLES: Role[] = ['girl', 'boy', 'teenGirl', 'teenBoy', 'woman', 'man', 'grandma', 'grandpa', 'baby', 'cat', 'dog', 'monkey', 'rabbit', 'bear', 'bird', 'creature'];
+const ROLE_NAME: Partial<Record<Role, string>> = { girl: 'دختر', boy: 'پسر', teenGirl: 'دختر نوجوان', teenBoy: 'پسر نوجوان', woman: 'مادر', man: 'پدر', grandma: 'مادربزرگ', grandpa: 'پدربزرگ', baby: 'نی‌نی', cat: 'گربه', dog: 'سگ', monkey: 'میمون', rabbit: 'خرگوش', bear: 'خرس', bird: 'پرنده', creature: 'موجود' };
+const ENUMS = {
+  hairStyle: ['short', 'spiky', 'long', 'bun', 'ponytail', 'bald', 'curly', 'none'],
+  headwear: ['none', 'headscarf', 'cap', 'strawHat', 'cowboyHat', 'witchHat', 'beanie', 'crown'],
+  outfit: ['hoodie', 'shirt', 'dress', 'coat', 'cardigan', 'apron', 'suit', 'stripes'],
+} as const;
+interface SeenCharacter {
+  role: Role; age: number; gender: 'female' | 'male' | 'neutral'; personality?: string; nameGuess?: string;
+  look: Partial<CharacterLook>;
+}
+const isHex = (x: unknown): x is string => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x);
+
+/** read the cast of a clip from its keyframes (Gemini vision); without a key, a colour-only guess from the cut-outs */
+async function readCast(pid: string, rid: string): Promise<{ list: SeenCharacter[]; via: 'gemini' | 'colors' }> {
+  const r = getReference(pid, rid); const dir = refDir(pid, rid);
+  const personShots = new Set(r.candidates.filter((c) => isPerson(c)).map((c) => c.shot));
+  const shots = r.shots.map((s, i) => ({ s, i })).sort((a, b) => (personShots.has(b.i) ? 1 : 0) - (personShots.has(a.i) ? 1 : 0));
+  const pick: number[] = []; const step = Math.max(1, Math.floor(shots.length / 10));
+  for (let k = 0; k < shots.length && pick.length < 10; k += step) pick.push(shots[k].i);
+  const images = pick.map((i) => ({ mime: 'image/jpeg', data: fs.readFileSync(path.join(dir, r.shots[i].keyframe)) }));
+  try {
+    const prompt = `These are frames of one cartoon episode. List EVERY distinct recurring character (people and animals) exactly once, even if seen in several frames.
+For each give how it looks so it can be redrawn with code. Answer ONLY JSON: {"characters":[{
+"nameGuess": Persian name if written/obvious else "",
+"role": one of ${JSON.stringify(ROLES)},
+"gender": "female"|"male"|"neutral", "age": number,
+"personality": short Persian description of look and mood (e.g. «دختر ۱۰ ساله، روسری زرد، لباس فیروزه‌ای، کنجکاو»),
+"look": {"skin":"#hex","hair":"#hex","hairStyle":one of ${JSON.stringify(ENUMS.hairStyle)},"headwear":one of ${JSON.stringify(ENUMS.headwear)},"headwearColor":"#hex",
+"outfit":one of ${JSON.stringify(ENUMS.outfit)},"outfitColor":"#hex","outfitColor2":"#hex","pants":"#hex","shoes":"#hex","eyes":"#hex",
+"glasses":bool,"beard":bool,"freckles":bool,"blush":bool,"height": 0.5-1.2 (adult=1, 10-year-old≈0.74),"build": 0.8-1.3}}]}`;
+    const j = JSON.parse(await geminiVision(prompt, images)) as { characters?: SeenCharacter[] };
+    const list = (j.characters ?? []).filter((c) => ROLES.includes(c.role)).slice(0, 10);
+    if (list.length) return { list, via: 'gemini' };
+  } catch { /* no key / quota: fall back */ }
+  // colour-only fallback: one entry per distinct person cut-out
+  const people = r.candidates.filter((c) => isPerson(c)); const seen: string[][] = []; const list: SeenCharacter[] = [];
+  for (const c of [...people].sort((a, b) => b.heightRatio - a.heightRatio)) {
+    if (seen.some((cols) => paletteDistance(cols, c.colors) < 70)) continue; seen.push(c.colors);
+    const grey = c.colors.some((h) => { const v = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); return Math.max(...v) - Math.min(...v) < 18 && v[0] > 150; });
+    list.push({ role: grey ? 'grandma' : 'girl', gender: grey ? 'female' : 'neutral', age: grey ? 70 : 10, look: lookFromColors(c.colors, {} as CharacterLook) });
+  }
+  return { list: list.slice(0, 8), via: 'colors' };
+}
+
+/**
+ * Build the project's cast from a clip: every character seen is drawn by code (rig: poses, expressions, blinking,
+ * lip-sync) with the look read from the frames, and gets a voice for its role/gender/age. Existing characters of
+ * the same role are updated instead of duplicated; the owner's own uploaded art is never touched.
+ */
+export async function castFromClip(pid: string, rid: string) {
+  const { list, via } = await readCast(pid, rid);
+  const p = getProject(pid); const applied: { character: string; role: Role; created: boolean }[] = [];
+  const used = new Set(p.characters.map((c) => c.voice.voiceName));
+  const taken = new Set<string>();
+  for (const s of list) {
+    let ch = p.characters.find((c) => !taken.has(c.id) && (s.nameGuess && (c.name === s.nameGuess || c.aliases.includes(s.nameGuess)))) ??
+      p.characters.find((c) => !taken.has(c.id) && c.role === s.role && !(c.custom && !c.fromRef));
+    let created = false;
+    if (!ch) {
+      let name = s.nameGuess?.trim() || ROLE_NAME[s.role] || 'شخصیت'; let n = 2; const base = name;
+      while (p.characters.some((c) => c.name === name)) name = `${base} ${n++}`;
+      ch = createCharacter(name, s.personality ?? '', p.palette, p.characterStyle, p.characters); p.characters.push(ch); created = true;
+    }
+    taken.add(ch.id);
+    if (!ch.fromRef) ch.fromRef = { ref: rid, created, lookBefore: created ? undefined : structuredClone(ch.look) };
+    // code-drawn: drop clip cut-outs that were used as art before
+    if (ch.custom) { const ids = [...Object.values(ch.custom.expressions), ...Object.values(ch.custom.talking ?? {})]; const fromClip = ids.every((id) => p.assets.find((a) => a.id === id)?.source === 'reference'); if (fromClip) { for (const id of new Set(ids)) removeAsset(p, id as string); ch.custom = undefined; } }
+    const lk: Partial<CharacterLook> = {};
+    for (const [k, v] of Object.entries(s.look ?? {})) {
+      if (k in ENUMS) { if ((ENUMS as Record<string, readonly string[]>)[k].includes(v as string)) (lk as Record<string, unknown>)[k] = v; }
+      else if (typeof v === 'boolean' || (typeof v === 'number' && isFinite(v))) (lk as Record<string, unknown>)[k] = v;
+      else if (isHex(v)) (lk as Record<string, unknown>)[k] = v.toLowerCase();
+    }
+    if (lk.height) lk.height = Math.max(0.5, Math.min(1.2, lk.height)); if (lk.build) lk.build = Math.max(0.8, Math.min(1.3, lk.build));
+    ch.look = { ...ch.look, ...lk };
+    if (s.role !== ch.role || s.gender !== ch.gender) { used.delete(ch.voice.voiceName); ch.voice = castVoice(s.role, s.gender, used, ch.seed); }
+    ch.role = s.role; ch.gender = s.gender; if (s.age) ch.age = Math.round(s.age); if (s.personality && created) ch.personality = s.personality;
+    applied.push({ character: ch.name, role: s.role, created });
+  }
+  saveProject(p);
+  return { applied, via };
 }

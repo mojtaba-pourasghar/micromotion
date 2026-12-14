@@ -100,3 +100,27 @@ export async function cloudflareImage(prompt: string): Promise<{ data: Buffer; m
   }
   return null; // caller falls back to procedural background
 }
+
+/** Gemini vision: look at a few frames and answer as JSON (used to read the cast of a reference clip) */
+export async function geminiVision(prompt: string, images: { mime: string; data: Buffer }[], model = 'gemini-2.5-flash'): Promise<string> {
+  const s = getSettings();
+  const keys = s.geminiKeys.filter((k) => !isExhausted(s, k));
+  if (!s.geminiKeys.length) throw new ProviderError('کلید Google AI Studio تنظیم نشده است');
+  if (!keys.length) throw new ProviderError('سهمیه‌ی همه‌ی کلیدهای Google AI Studio امروز تمام شده', true);
+  let lastErr = '';
+  for (const key of keys) {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents: [{ parts: [...images.map((im) => ({ inlineData: { mimeType: im.mime, data: im.data.toString('base64') } })), { text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
+      }),
+    });
+    if (res.status === 429 || res.status === 403) { lastErr = `${res.status}`; if (res.status === 429) markExhausted(key); continue; }
+    if (!res.ok) { lastErr = `${res.status} ${(await res.text()).slice(0, 300)}`; continue; }
+    const j = await res.json() as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const t = j.candidates?.[0]?.content?.parts?.map((x) => x.text ?? '').join('') ?? '';
+    if (t) return t; lastErr = 'پاسخ خالی';
+  }
+  throw new ProviderError('خواندن تصویر با Gemini نشد: ' + lastErr);
+}

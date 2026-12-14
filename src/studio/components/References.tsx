@@ -324,7 +324,7 @@ export function CharacterKit({ project, r, onDone }: { project: Project; r: Clip
   const best = [...new Set(people.map((c) => c.group))].map((g) => people.filter((c) => c.group === g)).sort((a, b) => b.length - a.length)
     .map((items) => [...items].sort((a, b) => (b.kind === 'figure' ? 1 : 0) - (a.kind === 'figure' ? 1 : 0) || b.heightRatio - a.heightRatio)[0]).slice(0, 8);
   const [names, setNames] = useState<Record<string, string>>({});
-  const [mode, setMode] = useState<'art' | 'colors'>('art');
+  const [mode, setMode] = useState<'art' | 'colors'>('colors');
   const { busy, run } = useAction();
   const toast = useToast();
   if (!best.length) return null;
@@ -332,7 +332,7 @@ export function CharacterKit({ project, r, onDone }: { project: Project; r: Clip
   return (
     <div className="card col" style={{ borderColor: 'var(--brand)' }}>
       <h3>شخصیت‌های پروژه از روی این کلیپ</h3>
-      <div className="row"><button className="btn primary" disabled={!!busy} onClick={() => run('auto', async () => { const o = await api.autoAssign(project.id, r.id); onDone(); toast(o.applied.length ? `روی ${fa(o.applied.length)} شخصیت اعمال شد: ${o.applied.map((x) => x.character).join('، ')}` : 'هیچ شخصیتی با رنگ‌های این کلیپ جور درنیامد؛ پایین دستی اسم بده', !o.applied.length); })}>⚡ اعمال خودکار روی شخصیت‌های پروژه</button><span className="small muted">هر آدمِ کلیپ با نزدیک‌ترین شخصیت پروژه (از روی رنگ پوست، مو و لباس) جور می‌شه و تصویر دقیقش خودکار گذاشته می‌شه.</span></div>
+      <div className="row"><button className="btn primary" disabled={!!busy} onClick={() => run('auto', async () => { const o = await api.cast(project.id, r.id); onDone(); toast(o.applied.length ? `${fa(o.applied.length)} شخصیت با کد ساخته/به‌روز شد: ${o.applied.map((x) => x.character).join('، ')}${o.via === 'colors' ? ' (بدون کلید Gemini فقط رنگ‌ها)' : ''}` : 'شخصیتی پیدا نشد', !o.applied.length || o.via === 'colors'); })}>⚡ ساخت همهٔ شخصیت‌ها با کد از روی کلیپ</button><span className="small muted">فریم‌ها خونده می‌شن، هر شخصیت (ظاهر، مو، روسری، عینک، لباس، سن، دختر/پسر/مادربزرگ…) با کد کشیده و متحرک می‌شه و صدای مناسب می‌گیره. برای همهٔ قسمت‌های پروژه استفاده می‌شه.</span></div>
       <div className="small muted">اسم هر شخصیتی که می‌خوای تو پروژه باشه رو زیرش بنویس؛ بقیه رو خالی بذار. «همین تصویر» دقیقاً همین طرح رو استفاده می‌کنه، «فقط رنگ‌ها» شخصیت رو با کد و با رنگ‌های همین کلیپ می‌کشه (متحرک‌تر). اسم‌ها باید با اسم‌های سناریو یکی باشن.</div>
       <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
         {best.map((c) => (
