@@ -1,18 +1,24 @@
 // Reference clips: storage, analysis job, and turning measurements into
 // project material (style, palette, subtitle look, backgrounds, characters).
+import { isPerson } from '../core/people';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import type { Character, CharacterLook, ClipAnalysis, Expression, Project } from '../core/types';
 import { deriveStyle, scriptSkeleton } from '../core/style';
 import { createCharacter, findCharacter } from '../core/script/casting';
-import { slugify, uid, shade } from '../core/util';
-import { fitLook } from './analyze/fit';
+import { slugify, uid } from '../core/util';
 import { addAsset, assertAlive, getEpisode, getProject, projectDir, saveEpisode, saveProject } from './store';
 import { analyzeVideo } from './analyze/video';
 import { analyzeAudio } from './analyze/audio';
 import { cutout } from './analyze/cutout';
-import { hex, kmeans, rgbToHsl } from './analyze/dspx';
+import { hex, kmeans } from './analyze/dspx';
+import { lookFromColors } from '../core/characters/lookFromColors';
+import { paletteDistance } from './analyze/cutout';
+import { removeAsset } from './store';
+import { readAppearance, mergeAppearance, type Appearance } from './analyze/appearance';
+import { castVoice } from '../core/script/casting';
+import type { Role } from '../core/types';
 
 export const refDir = (pid: string, rid: string) => path.join(projectDir(pid), 'references', rid.replace(/[^\w-]/g, ''));
 const refJson = (pid: string, rid: string) => path.join(refDir(pid, rid), 'analysis.json');
@@ -33,9 +39,19 @@ export function saveReference(pid: string, r: ClipAnalysis) {
   const tmp = refJson(pid, r.id) + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(r)); fs.renameSync(tmp, refJson(pid, r.id));
   return r;
 }
-export function deleteReference(pid: string, rid: string) {
+export function deleteReference(pid: string, rid: string, opts: { allCharacters?: boolean } = {}) {
+  const r = (() => { try { return getReference(pid, rid); } catch { return null; } })();
+  const p = getProject(pid);
+  // everything taken from this clip goes with it: cut-out art, backgrounds, characters made from it, learned subtitle look
+  const mine = (a: { source: string; ref?: string; credit?: string }) => a.source === 'reference' && (a.ref === rid || (!a.ref && !!r && a.credit === r.name));
+  for (const a of p.assets.filter(mine)) removeAsset(p, a.id);
+  const gone = opts.allCharacters ? p.characters : p.characters.filter((c) => c.fromRef?.ref === rid && c.fromRef.created);
+  for (const c of gone) for (const id of new Set([...Object.values(c.custom?.expressions ?? {}), ...Object.values(c.custom?.talking ?? {})])) removeAsset(p, id as string);
+  p.characters = p.characters.filter((c) => !gone.includes(c));
+  for (const c of p.characters) if (c.fromRef?.ref === rid) { if (c.fromRef.lookBefore) c.look = c.fromRef.lookBefore; delete c.fromRef; }
+  if (r?.subtitle && p.subtitle?.detected && JSON.stringify(p.subtitle) === JSON.stringify(r.subtitle)) p.subtitle = undefined;
   fs.rmSync(refDir(pid, rid), { recursive: true, force: true });
-  const p = getProject(pid); p.references = (p.references ?? []).filter((x) => x !== rid); restyleProject(p); saveProject(p);
+  p.references = (p.references ?? []).filter((x) => x !== rid); restyleProject(p); saveProject(p);
 }
 
 /** register a video (already on disk at `src`, moved in) as a reference */
@@ -73,7 +89,9 @@ export async function runAnalysis(pid: string, rid: string, onProgress: (p: numb
     else restyleProject(p);
     if (done.subtitle && (!p.subtitle || p.subtitle.detected)) p.subtitle = done.subtitle;
     saveProject(p);
-    onProgress(1, 'تحلیل کلیپ تمام شد');
+    onProgress(0.95, 'شناسایی شخصیت‌ها و ساختن نسخهٔ کدی‌شان');
+    const cast = await castFromClip(pid, rid).catch((e) => ({ applied: [], via: 'error', error: String((e as Error).message) }));
+    onProgress(1, cast.applied.length ? `تحلیل تمام شد؛ ${cast.applied.length} شخصیت از کلیپ با کد ساخته/به‌روز شد` : 'تحلیل کلیپ تمام شد');
     return { id: rid, shots: done.shots.length, figures: done.candidates.length, plates: done.plates.length };
   } catch (e) {
     saveReference(pid, { ...r, status: 'error', error: String((e as Error).message) });
@@ -92,36 +110,32 @@ export async function usePlate(pid: string, rid: string, plateId: string, locati
   const r = getReference(pid, rid); const pl = r.plates.find((x) => x.id === plateId) ?? (plateId.startsWith('shot-') ? { file: plateId + '.jpg' } : null);
   if (!pl) throw new Error('plate not found');
   const p = getProject(pid);
-  const a = addAsset(p, 'background', location, 'image/jpeg', fs.readFileSync(path.join(refDir(pid, rid), pl.file)), 'reference', { credit: r.name });
+  const a = addAsset(p, 'background', location, 'image/jpeg', fs.readFileSync(path.join(refDir(pid, rid), pl.file)), 'reference', { credit: r.name, ref: rid });
   p.locations[slugify(location)] = a.id; saveProject(p);
   return a;
 }
 
-/** derive procedural look colours from a cut-out's colours */
-export function lookFromColors(colors: string[], base: CharacterLook): CharacterLook {
-  const info = colors.map((h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); const [hh, s, l] = rgbToHsl(r, g, b); return { h, hh, s, l }; });
-  const skin = info.find((c) => c.hh >= 10 && c.hh <= 40 && c.s > 0.2 && c.s < 0.75 && c.l > 0.45 && c.l < 0.9);
-  const rest = info.filter((c) => c !== skin && c.l > 0.08 && c.l < 0.95);
-  const outfit = rest.sort((a, b) => b.s - a.s)[0];
-  const hair = rest.filter((c) => c !== outfit).sort((a, b) => a.l - b.l)[0];
-  return { ...base, ...(skin ? { skin: skin.h } : {}), ...(outfit ? { outfitColor: outfit.h, outfitColor2: shade(outfit.h, -0.25) } : {}), ...(hair ? { hair: hair.h } : {}) };
-}
+export { lookFromColors };
 
 export async function useCandidate(pid: string, rid: string, candId: string, o: { characterId?: string; name?: string; description?: string; expression?: Expression; talking?: boolean; mode: 'art' | 'colors' }) {
   const r = getReference(pid, rid); const c = r.candidates.find((x) => x.id === candId); if (!c) throw new Error('figure not found');
   const p = getProject(pid);
   let ch: Character | undefined = o.characterId ? p.characters.find((x) => x.id === o.characterId) : o.name ? findCharacter(p.characters, o.name) : undefined;
-  if (!ch) { if (!o.name) throw new Error('نام شخصیت لازم است'); ch = createCharacter(o.name, o.description ?? '', p.palette, p.characterStyle, p.characters); p.characters.push(ch); }
+  let created = false;
+  if (!ch) { if (!o.name) throw new Error('نام شخصیت لازم است'); ch = createCharacter(o.name, o.description ?? '', p.palette, p.characterStyle, p.characters); p.characters.push(ch); created = true; }
+  ch.fromRef = ch.fromRef?.ref === rid ? ch.fromRef : { ref: rid, created, lookBefore: created ? undefined : structuredClone(ch.look) };
   if (o.mode === 'colors') {
-    // redraw by code, fitted to the picture (face, hair/scarf, glasses, eyes, clothes read from pixels)
-    try { ch.look = await fitLook(path.join(refDir(pid, rid), c.file), ch.look); } catch { ch.look = lookFromColors(c.colors, ch.look); }
-    ch.custom = undefined;
+    // redraw by code, fitted to this picture (skin, hair/scarf, glasses, eyes, clothes read from its pixels)
+    const lk = await lookOfCutout(path.join(refDir(pid, rid), c.file)).catch(() => undefined);
+    ch.look = lk && Object.keys(lk).length ? { ...ch.look, ...lk } : lookFromColors(c.colors, ch.look);
   }
   else {
-    const a = addAsset(p, 'character', `${ch.name}-${o.expression ?? 'neutral'}`, 'image/png', fs.readFileSync(path.join(refDir(pid, rid), c.file)), 'reference', { credit: r.name });
+    const a = addAsset(p, 'character', `${ch.name}-${o.expression ?? 'neutral'}`, 'image/png', fs.readFileSync(path.join(refDir(pid, rid), c.file)), 'reference', { credit: r.name, ref: rid });
     const ex = o.expression ?? 'neutral';
     ch.custom ??= { expressions: {} };
+    const prev = o.talking ? ch.custom.talking?.[ex] : ch.custom.expressions[ex];
     if (o.talking) { ch.custom.talking ??= {}; ch.custom.talking[ex] = a.id; } else ch.custom.expressions[ex] = a.id;
+    const old = prev && p.assets.find((x) => x.id === prev); if (old && old.source === 'reference') removeAsset(p, old.id); // art from an earlier analysis is replaced
     if (!ch.custom.expressions.neutral) ch.custom.expressions.neutral = a.id;
   }
   saveProject(p);
@@ -163,3 +177,141 @@ export function correctShot(pid: string, rid: string, i: number, patch: Partial<
 }
 
 export const skeletonOf = (pid: string, rid: string, title?: string) => scriptSkeleton(getReference(pid, rid), title);
+
+/**
+ * Match the clip's people to the project's characters by colour (skin, hair, clothes, scarf) and apply the exact
+ * cut-out automatically. People of the clip that match no character become new characters (rename them later).
+ */
+export async function autoAssign(pid: string, rid: string, maxDist = 110) {
+  const r = getReference(pid, rid); const p = getProject(pid);
+  const people = r.candidates.filter((c) => isPerson(c));
+  const rank = (c: typeof people[number]) => (c.kind === 'figure' ? 2 : c.kind === 'face' ? 1 : 0) * 10 + c.heightRatio;
+  // one entry per distinct person: groups whose colours are close are the same person seen in other shots
+  const persons: { best: typeof people[number]; n: number }[] = [];
+  for (const g of [...new Set(people.map((c) => c.group))]) {
+    const items = people.filter((c) => c.group === g); const best = [...items].sort((x, y) => rank(y) - rank(x))[0];
+    const same = persons.find((q) => paletteDistance(q.best.colors, best.colors) < 70);
+    if (same) { same.n += items.length; if (rank(best) > rank(same.best)) same.best = best; } else persons.push({ best, n: items.length });
+  }
+  persons.sort((x, y) => y.n - x.n);
+  const pairs: { ci: number; gi: number; d: number }[] = [];
+  p.characters.forEach((ch, ci) => {
+    if (ch.custom && !ch.fromRef) return; // the owner's own art is never replaced
+    const l = ch.look; const mine = [l.skin, l.hair, l.outfitColor, l.outfitColor2, l.headwearColor].filter((x): x is string => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x));
+    persons.forEach((g, gi) => pairs.push({ ci, gi, d: paletteDistance(mine, g.best.colors) }));
+  });
+  pairs.sort((a2, b2) => a2.d - b2.d);
+  const doneC = new Set<number>(), doneG = new Set<number>(); const applied: { character: string; figure: string; distance: number; created?: boolean }[] = [];
+  for (const x of pairs) {
+    if (x.d > maxDist || doneC.has(x.ci) || doneG.has(x.gi)) continue;
+    doneC.add(x.ci); doneG.add(x.gi);
+    const ch = await useCandidate(pid, rid, persons[x.gi].best.id, { characterId: p.characters[x.ci].id, expression: 'neutral', talking: false, mode: 'art' });
+    applied.push({ character: ch.name, figure: persons[x.gi].best.id, distance: Math.round(x.d) });
+  }
+  // the rest of the clip's people become characters of their own (at most 8, most frequent first)
+  let k = getProject(pid).characters.length;
+  for (const [gi, g] of persons.entries()) {
+    if (doneG.has(gi) || applied.length >= 8) continue;
+    let name = `شخصیت ${++k}`; while (getProject(pid).characters.some((c) => c.name === name)) name = `شخصیت ${++k}`;
+    const ch = await useCandidate(pid, rid, g.best.id, { name, description: '', expression: 'neutral', talking: false, mode: 'art' });
+    applied.push({ character: ch.name, figure: g.best.id, distance: 0, created: true });
+  }
+  return { applied, unmatchedFigures: 0 };
+}
+
+// ---------------------------------------------------------------- cast from clip ----
+const ROLES: Role[] = ['girl', 'boy', 'teenGirl', 'teenBoy', 'woman', 'man', 'grandma', 'grandpa', 'baby', 'cat', 'dog', 'monkey', 'rabbit', 'bear', 'bird', 'creature'];
+const ROLE_NAME: Partial<Record<Role, string>> = { girl: 'دختر', boy: 'پسر', teenGirl: 'دختر نوجوان', teenBoy: 'پسر نوجوان', woman: 'مادر', man: 'پدر', grandma: 'مادربزرگ', grandpa: 'پدربزرگ', baby: 'نی‌نی', cat: 'گربه', dog: 'سگ', monkey: 'میمون', rabbit: 'خرگوش', bear: 'خرس', bird: 'پرنده', creature: 'موجود' };
+const ENUMS = {
+  hairStyle: ['short', 'spiky', 'long', 'bun', 'ponytail', 'bald', 'curly', 'none'],
+  headwear: ['none', 'headscarf', 'cap', 'strawHat', 'cowboyHat', 'witchHat', 'beanie', 'crown'],
+  outfit: ['hoodie', 'shirt', 'dress', 'coat', 'cardigan', 'apron', 'suit', 'stripes'],
+} as const;
+interface SeenCharacter {
+  role: Role; age: number; gender: 'female' | 'male' | 'neutral'; personality?: string; nameGuess?: string;
+  look: Partial<CharacterLook>;
+}
+const isHex = (x: unknown): x is string => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x);
+
+/**
+ * Read the cast of a clip with code only: every person cut-out is measured (face, hair, headscarf, glasses,
+ * clothes…), readings of the same character are merged, and each character gets a role, age and gender.
+ */
+/** keep only values the rig understands (enums, booleans, numbers, #rrggbb) */
+function sanitizeLook(look: Partial<CharacterLook> | undefined): Partial<CharacterLook> {
+  const lk: Partial<CharacterLook> = {};
+  for (const [k, v] of Object.entries(look ?? {})) {
+    if (k in ENUMS) { if ((ENUMS as Record<string, readonly string[]>)[k].includes(v as string)) (lk as Record<string, unknown>)[k] = v; }
+    else if (typeof v === 'boolean' || (typeof v === 'number' && isFinite(v))) (lk as Record<string, unknown>)[k] = v;
+    else if (isHex(v)) (lk as Record<string, unknown>)[k] = v.toLowerCase();
+  }
+  if (lk.height) lk.height = Math.max(0.5, Math.min(1.2, lk.height)); if (lk.build) lk.build = Math.max(0.8, Math.min(1.3, lk.build));
+  return lk;
+}
+
+/** one cut-out → the look the rig should draw (same reader as the automatic cast) */
+async function lookOfCutout(file: string): Promise<Partial<CharacterLook> | undefined> {
+  const im = await loadImage(file); const cv = createCanvas(im.width, im.height); const cx = cv.getContext('2d'); cx.drawImage(im, 0, 0);
+  const a = readAppearance({ data: cx.getImageData(0, 0, im.width, im.height).data, width: im.width, height: im.height });
+  if (!a.ok) return undefined;
+  return sanitizeLook(mergeAppearance([a])?.look);
+}
+
+async function readCast(pid: string, rid: string): Promise<{ list: SeenCharacter[]; via: 'code' }> {
+  const r = getReference(pid, rid); const dir = refDir(pid, rid);
+  const read: { a: Appearance; key: number[]; glasses: boolean }[] = [];
+  for (const c of r.candidates.filter((x) => isPerson(x)).slice(0, 60)) {
+    const f = path.join(dir, c.file); if (!fs.existsSync(f)) continue;
+    const im = await loadImage(f); const cv = createCanvas(im.width, im.height); const cx = cv.getContext('2d'); cx.drawImage(im, 0, 0);
+    const a = readAppearance({ data: cx.getImageData(0, 0, im.width, im.height).data, width: im.width, height: im.height });
+    if (!a.ok || !a.skin) continue;
+    const rgb = (h?: string) => (h ? [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) : [0, 0, 0]);
+    read.push({ a, key: [...rgb(a.skin), ...rgb(a.headwear === 'headscarf' ? a.headwearColor : a.hair)], glasses: a.glasses });
+  }
+  // same character = similar skin and similar hair/scarf colour
+  const clusters: { items: typeof read }[] = [];
+  for (const x of read.sort((p, q) => q.a.faceArea - p.a.faceArea)) {
+    const d = (c: typeof clusters[number]) => { const k = c.items[0].key; return Math.hypot(...k.slice(0, 3).map((v, i) => v - x.key[i])) * 0.6 + Math.hypot(...k.slice(3).map((v, i) => v - x.key[i + 3])); };
+    const best = clusters.map((c) => ({ c, d: d(c) })).sort((p, q) => p.d - q.d)[0];
+    if (best && best.d < 85) best.c.items.push(x); else clusters.push({ items: [x] });
+  }
+  const list: SeenCharacter[] = [];
+  for (const c of clusters.sort((p, q) => q.items.length - p.items.length).slice(0, 8)) {
+    const m = mergeAppearance(c.items.map((x) => x.a)); if (!m) continue;
+    list.push({ role: m.role, gender: m.gender, age: m.age, personality: m.desc, look: m.look });
+  }
+  return { list, via: 'code' };
+}
+
+/**
+ * Build the project's cast from a clip: every character seen is drawn by code (rig: poses, expressions, blinking,
+ * lip-sync) with the look read from the frames, and gets a voice for its role/gender/age. Existing characters of
+ * the same role are updated instead of duplicated; the owner's own uploaded art is never touched.
+ */
+export async function castFromClip(pid: string, rid: string) {
+  const { list, via } = await readCast(pid, rid);
+  const p = getProject(pid); const applied: { character: string; role: Role; created: boolean }[] = [];
+  const used = new Set(p.characters.map((c) => c.voice.voiceName));
+  const taken = new Set<string>();
+  for (const s of list) {
+    let ch = p.characters.find((c) => !taken.has(c.id) && (s.nameGuess && (c.name === s.nameGuess || c.aliases.includes(s.nameGuess)))) ??
+      p.characters.find((c) => !taken.has(c.id) && c.role === s.role && !(c.custom && !c.fromRef));
+    let created = false;
+    if (!ch) {
+      let name = s.nameGuess?.trim() || ROLE_NAME[s.role] || 'شخصیت'; let n = 2; const base = name;
+      while (p.characters.some((c) => c.name === name)) name = `${base} ${n++}`;
+      ch = createCharacter(name, s.personality ?? '', p.palette, p.characterStyle, p.characters); p.characters.push(ch); created = true;
+    }
+    taken.add(ch.id);
+    if (!ch.fromRef) ch.fromRef = { ref: rid, created, lookBefore: created ? undefined : structuredClone(ch.look) };
+    // code-drawn: drop clip cut-outs that were used as art before
+    if (ch.custom) { const ids = [...Object.values(ch.custom.expressions), ...Object.values(ch.custom.talking ?? {})]; const fromClip = ids.every((id) => p.assets.find((a) => a.id === id)?.source === 'reference'); if (fromClip) { for (const id of new Set(ids)) removeAsset(p, id as string); ch.custom = undefined; } }
+    const lk = sanitizeLook(s.look);
+    ch.look = { ...ch.look, ...lk };
+    if (s.role !== ch.role || s.gender !== ch.gender) { used.delete(ch.voice.voiceName); ch.voice = castVoice(s.role, s.gender, used, ch.seed); }
+    ch.role = s.role; ch.gender = s.gender; if (s.age) ch.age = Math.round(s.age); if (s.personality && created) ch.personality = s.personality;
+    applied.push({ character: ch.name, role: s.role, created });
+  }
+  saveProject(p);
+  return { applied, via };
+}

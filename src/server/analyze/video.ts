@@ -9,7 +9,7 @@ import type { CameraMove, ClipAnalysis, ClipShot, ClipTransition, Palette, Proje
 import { mix, shade } from '../../core/util';
 import { decodeFrames, grabFrame, probe, type Probe } from './media';
 import { hex, kmeans, mean, median, pct, rgbToHsl } from './dspx';
-import { figures, inpaint, paletteDistance, type Band } from './cutout';
+import { figures, hasFace, inpaint, paletteDistance, type Band } from './cutout';
 
 type Progress = (p: number, msg: string) => void;
 export type VideoResult = Omit<ClipAnalysis, 'id' | 'name' | 'file' | 'source' | 'status' | 'createdAt' | 'audio'> & { subtitle: SubtitleStyle | null };
@@ -289,29 +289,40 @@ export async function analyzeVideo(file: string, outDir: string, onProgress: Pro
     const smData = sm.getContext('2d').getImageData(0, 0, tw, th).data;
     const h64 = new Float32Array(64); for (let p = 0; p < tw * th; p++) h64[(smData[p * 4] >> 6) * 16 + (smData[p * 4 + 1] >> 6) * 4 + (smData[p * 4 + 2] >> 6)] += 1 / (tw * th);
     keyHist.push(h64);
-    const data = bx.getImageData(0, 0, img.width, img.height);
-    const rgba = { data: data.data, width: img.width, height: img.height };
+    // extra frames of the same shot (22% / 78%): a person hidden or cut off in the middle frame shows up whole in another one
+    const sources: { data: Uint8ClampedArray; width: number; height: number }[] = [];
+    { const d0 = bx.getImageData(0, 0, img.width, img.height); sources.push({ data: d0.data, width: img.width, height: img.height }); }
+    if (s.end - s.start > 0.8) for (const q of [0.22, 0.78]) {
+      const p2 = await grabFrame(file, s.start + (s.end - s.start) * q, 1280); if (!p2.length) continue;
+      const im2 = await loadImage(p2); const c2 = createCanvas(im2.width, im2.height); const x2 = c2.getContext('2d'); x2.drawImage(im2, 0, 0);
+      const d2 = x2.getImageData(0, 0, im2.width, im2.height); sources.push({ data: d2.data, width: im2.width, height: im2.height });
+    }
     const masks: { x: number; y: number; w: number; h: number; alpha: Uint8Array }[] = [];
-    for (const c of figures(rgba, bands)) {
-      masks.push(c);
-      if (candidates.length >= 40) continue;
-      const cv = createCanvas(c.w, c.h); const cx = cv.getContext('2d'); const im = cx.createImageData(c.w, c.h);
-      const rgb: number[] = [];
-      for (let yy = 0; yy < c.h; yy++) for (let xx = 0; xx < c.w; xx++) {
-        const k = yy * c.w + xx, i = ((c.y + yy) * img.width + c.x + xx) * 4;
-        im.data[k * 4] = data.data[i]; im.data[k * 4 + 1] = data.data[i + 1]; im.data[k * 4 + 2] = data.data[i + 2]; im.data[k * 4 + 3] = c.alpha[k];
-        if (c.alpha[k] === 255 && (k & 7) === 0) rgb.push(data.data[i], data.data[i + 1], data.data[i + 2]);
+    for (const src of sources) {
+      const data = src;
+      let found = figures(src, bands);
+      if (!found.length) found = figures(src, bands, 40, 0.12); // soft/antialiased outlines: looser background fill
+      for (const c of found) {
+        masks.push(c);
+        if (candidates.length >= 90) continue;
+        const cv = createCanvas(c.w, c.h); const cx = cv.getContext('2d'); const im = cx.createImageData(c.w, c.h);
+        const rgb: number[] = [];
+        for (let yy = 0; yy < c.h; yy++) for (let xx = 0; xx < c.w; xx++) {
+          const k = yy * c.w + xx, i = ((c.y + yy) * src.width + c.x + xx) * 4;
+          im.data[k * 4] = data.data[i]; im.data[k * 4 + 1] = data.data[i + 1]; im.data[k * 4 + 2] = data.data[i + 2]; im.data[k * 4 + 3] = c.alpha[k];
+          if (c.alpha[k] === 255 && (k & 7) === 0) rgb.push(data.data[i], data.data[i + 1], data.data[i + 2]);
+        }
+        cx.putImageData(im, 0, 0);
+        const id = `fig-${candidates.length}`;
+        fs.writeFileSync(path.join(outDir, id + '.png'), await cv.encode('png'));
+        // people have skin-tone pixels (cartoon skin: warm hue, medium saturation); panels, doors and signs don't
+        let skinN = 0; for (let q = 0; q < rgb.length; q += 3) { const [h, sa, l] = rgbToHsl(rgb[q], rgb[q + 1], rgb[q + 2]); if (h >= 8 && h <= 50 && sa >= 0.2 && sa <= 0.75 && l >= 0.45 && l <= 0.88) skinN++; }
+        const skinFrac = rgb.length ? skinN / (rgb.length / 3) : 0;
+        const kc = kmeans(rgb, 4).map((k) => k.rgb); let spread = 0; for (const a1 of kc) for (const b1 of kc) spread = Math.max(spread, Math.hypot(a1[0] - b1[0], a1[1] - b1[1], a1[2] - b1[2]));
+        const persony = skinFrac >= 0.05 && spread > 80 && hasFace(src, c.alpha, c); // a flat beige wall is skin-coloured but has no detail
+        candidates.push({ id, file: id + '.png', shot: si, box: [c.x / src.width, c.y / src.height, c.w / src.width, c.h / src.height], colors: kc.map((k) => hex(...k)), skin: +skinFrac.toFixed(2), person: persony, heightRatio: +(c.h / src.height).toFixed(3), group: -1,
+          kind: persony ? (c.h / c.w >= 1.5 && c.h / src.height >= 0.2 ? 'figure' : c.h / c.w > 0.5 && c.h / c.w < 1.8 ? 'face' : 'prop') : c.h / c.w >= 1.25 && c.h / src.height >= 0.2 && (c.y + c.h >= src.height * 0.82 || s.scale === 'wide') ? 'figure' : c.h / c.w > 0.7 && c.h / c.w < 1.45 && (s.scale === 'closeup' || s.scale === 'xcu') ? 'face' : 'prop' });
       }
-      cx.putImageData(im, 0, 0);
-      const id = `fig-${candidates.length}`;
-      fs.writeFileSync(path.join(outDir, id + '.png'), await cv.encode('png'));
-      // people have skin-tone pixels (cartoon skin: warm hue, medium saturation); panels, doors and signs don't
-      let skinN = 0; for (let q = 0; q < rgb.length; q += 3) { const [h, sa, l] = rgbToHsl(rgb[q], rgb[q + 1], rgb[q + 2]); if (h >= 8 && h <= 50 && sa >= 0.2 && sa <= 0.75 && l >= 0.45 && l <= 0.88) skinN++; }
-      const skinFrac = rgb.length ? skinN / (rgb.length / 3) : 0;
-      const kc = kmeans(rgb, 4).map((k) => k.rgb); let spread = 0; for (const a1 of kc) for (const b1 of kc) spread = Math.max(spread, Math.hypot(a1[0] - b1[0], a1[1] - b1[1], a1[2] - b1[2]));
-      const persony = skinFrac >= 0.1 && skinFrac <= 0.7 && spread > 80; // a flat beige wall is skin-coloured but has no detail
-      candidates.push({ id, file: id + '.png', shot: si, box: [c.x / img.width, c.y / img.height, c.w / img.width, c.h / img.height], colors: kc.map((k) => hex(...k)), skin: +skinFrac.toFixed(2), heightRatio: +(c.h / img.height).toFixed(3), group: -1,
-        kind: persony ? (c.h / c.w >= 1.5 && c.h / img.height >= 0.2 ? 'figure' : c.h / c.w > 0.5 && c.h / c.w < 1.8 ? 'face' : 'prop') : c.h / c.w >= 1.25 && c.h / img.height >= 0.2 && (c.y + c.h >= img.height * 0.82 || s.scale === 'wide') ? 'figure' : c.h / c.w > 0.7 && c.h / c.w < 1.45 && (s.scale === 'closeup' || s.scale === 'xcu') ? 'face' : 'prop' });
     }
     figMasks.set(si, masks);
   }

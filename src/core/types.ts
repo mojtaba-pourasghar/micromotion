@@ -45,6 +45,8 @@ export interface Asset {
   duration?: number;
   source: 'upload' | 'cloudflare' | 'freesound' | 'gemini' | 'generated' | 'reference' | 'repo';
   credit?: string;
+  /** reference clip this asset was extracted from (deleted together with the clip) */
+  ref?: string;
   createdAt: string;
 }
 
@@ -115,6 +117,8 @@ export interface Character {
   look: CharacterLook;
   voice: VoiceSpec;
   custom?: CustomArt;    // user designed artwork replaces procedural drawing
+  /** taken from a reference clip: undone when that clip is deleted */
+  fromRef?: { ref: string; created: boolean; lookBefore?: CharacterLook };
   /** a group that speaks as one (e.g. «میمون‌ها»): number of members drawn on stage */
   group?: number;
   seed: number;
@@ -399,7 +403,9 @@ export interface ClipAnalysis {
   /** cut-out figures found by motion/background subtraction — usable as character art */
   candidates: { id: string; file: string; shot: number; box: [number, number, number, number]; colors: string[]; heightRatio: number;
     /** share of skin-tone pixels (people have it, panels and walls don't) */
-    skin?: number; group: number; kind: 'figure' | 'face' | 'prop' }[];
+    skin?: number;
+    /** has a face (skin patch with eyes): a person or animal, not a lamp or a book */
+    person?: boolean; group: number; kind: 'figure' | 'face' | 'prop' }[];
 }
 
 export interface StyleProfile {
