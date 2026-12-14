@@ -1,5 +1,6 @@
 // MicroMotion CLI — render an episode from a screenplay file without the studio UI.
 //   npm run render -- story.txt --project "نیکا" --kind story --formats reel,youtube [--voices] [--backgrounds] [--style toon]
+import '../server/proxy';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createProject, newEpisode, syncCast } from '../core/project';

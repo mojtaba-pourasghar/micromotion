@@ -1,4 +1,5 @@
 // MicroMotion API server (node:http, no framework).
+import './proxy';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';

@@ -4,7 +4,9 @@
   "private": true,
   "description": "MicroMotion Studio — code-driven animation studio: story & explainer motion, rule-based directing and casting, Gemini TTS voices, procedural backgrounds/FX/audio, multi-platform export",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "concurrently -k -n server,studio -c magenta,cyan \"npm:dev:server\" \"npm:dev:studio\"",
     "dev:server": "tsx watch src/server/index.ts",
@@ -19,7 +21,8 @@
     "@napi-rs/canvas": "^0.1.65",
     "ffmpeg-static": "^5.2.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
