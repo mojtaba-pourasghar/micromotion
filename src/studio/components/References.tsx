@@ -92,7 +92,7 @@ export function ReferenceList({ project, episodeId, refs, onOpen, onChanged }: {
   const toast = useToast();
   const delRef = async (r: ClipAnalysis) => {
     if (!confirm(`کلیپ «${r.name}» و همهٔ چیزهایی که ازش درآمده حذف بشه؟\n\n• فایل کلیپ، نماها، فیگورها و پس‌زمینه‌های بریده‌شده\n• شخصیت‌هایی که از این کلیپ ساخته شدن (بقیه به ظاهر قبلی برمی‌گردن)\n• سبک و زیرنویس یادگرفته‌شده\n\nبرگشت ندارد.`)) return;
-    try { await api.deleteReference(project.id, r.id); toast('کلیپ و داده‌هاش حذف شد'); } catch (e) { toast((e as Error).message, true); }
+    try { await api.deleteReference(project.id, r.id, confirm('همهٔ شخصیت‌های پروژه هم حذف بشن؟\n(تأیید = همه حذف شن؛ انصراف = فقط شخصیت‌هایی که از همین کلیپ ساخته شدن)')); toast('کلیپ و داده‌هاش حذف شد'); } catch (e) { toast((e as Error).message, true); }
     onChanged();
   };
   const upload = async (files: File[]) => {
@@ -141,7 +141,7 @@ export function ReferenceView({ project, rid, onBack, onProject, onNewEpisode }:
     <div className="col" style={{ gap: 16 }}>
       <div className="row"><button className="btn ghost" onClick={onBack}>→ کلیپ‌ها</button><h2>{r.name}</h2><div className="spacer" />
         <button className="btn sm" disabled={!!busy} onClick={() => run('re', async () => { await api.reanalyze(project.id, r.id); onBack(); }, 'تحلیل دوباره شروع شد')}>تحلیل دوباره</button>
-        <button className="btn sm danger" onClick={() => confirm('این کلیپ و همهٔ داده‌های استخراج‌شده ازش (فیگورها، پس‌زمینه‌ها، شخصیت‌های ساخته‌شده از اون، سبک) حذف بشه؟') && run('d', async () => { await api.deleteReference(project.id, r.id); onProject(); onBack(); })}>حذف</button></div>
+        <button className="btn sm danger" onClick={() => confirm('این کلیپ و همهٔ داده‌های استخراج‌شده ازش (فیگورها، پس‌زمینه‌ها، شخصیت‌های ساخته‌شده از اون، سبک) حذف بشه؟') && run('d', async () => { await api.deleteReference(project.id, r.id, confirm('همهٔ شخصیت‌های پروژه هم حذف بشن؟\n(تأیید = همه حذف شن؛ انصراف = فقط شخصیت‌هایی که از همین کلیپ ساخته شدن)')); onProject(); onBack(); })}>حذف</button></div>
 
       <div className="grid g3">
         <div className="card col">

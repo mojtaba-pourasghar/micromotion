@@ -57,7 +57,7 @@ export const api = {
   projectJobs: (p: string) => req<Job[]>('GET', `${P(p)}/jobs`),
   references: (p: string) => req<ClipAnalysis[]>('GET', `${P(p)}/references`),
   reference: (p: string, r: string) => req<ClipAnalysis>('GET', `${P(p)}/references/${r}`),
-  deleteReference: (p: string, r: string) => req('DELETE', `${P(p)}/references/${r}`),
+  deleteReference: (p: string, r: string, allCharacters = false) => req('DELETE', `${P(p)}/references/${r}${allCharacters ? '?characters=all' : ''}`),
   reanalyze: (p: string, r: string) => req<Job>('POST', `${P(p)}/references/${r}/reanalyze`),
   refFile: (p: string, r: string, f: string) => `/api${P(p)}/references/${r}/files/${encodeURIComponent(f)}`,
   correctShot: (p: string, r: string, i: number, b: Partial<Pick<ClipShot, 'scale' | 'move' | 'transitionIn'>>) => req<ClipAnalysis>('PUT', `${P(p)}/references/${r}/shots/${i}`, b),

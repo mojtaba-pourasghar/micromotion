@@ -249,10 +249,10 @@ route('POST', '/api/projects/:p/references/upload', async (req, _s, { p }) => {
 });
 route('GET', '/api/projects/:p/references', (_q, _s, { p }) => listReferences(p));
 route('GET', '/api/projects/:p/references/:r', (_q, _s, { p, r }) => getReference(p, r));
-route('DELETE', '/api/projects/:p/references/:r', (_q, _s, { p, r }) => {
+route('DELETE', '/api/projects/:p/references/:r', (req, _s, { p, r }) => {
   const ref = getReference(p, r);
   if (ref.episodeId) { const e = store.getEpisode(p, ref.episodeId); e.referenceIds = (e.referenceIds ?? []).filter((x) => x !== r); store.saveEpisode(e); }
-  deleteReference(p, r); return { ok: true };
+  deleteReference(p, r, { allCharacters: new URL(req.url!, 'http://x').searchParams.get('characters') === 'all' }); return { ok: true };
 });
 route('GET', '/api/projects/:p/references/:r/files/:f', (_q, res, { p, r, f }) => sendFile(res, path.join(refDir(p, r), path.basename(f))));
 route('POST', '/api/projects/:p/references/:r/reanalyze', (_q, _s, { p, r }) => startJob('analyze', (prog) => runAnalysis(p, r, prog), { projectId: p, ref: r }));

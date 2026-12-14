@@ -35,13 +35,15 @@ export function saveReference(pid: string, r: ClipAnalysis) {
   const tmp = refJson(pid, r.id) + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(r)); fs.renameSync(tmp, refJson(pid, r.id));
   return r;
 }
-export function deleteReference(pid: string, rid: string) {
+export function deleteReference(pid: string, rid: string, opts: { allCharacters?: boolean } = {}) {
   const r = (() => { try { return getReference(pid, rid); } catch { return null; } })();
   const p = getProject(pid);
   // everything taken from this clip goes with it: cut-out art, backgrounds, characters made from it, learned subtitle look
   const mine = (a: { source: string; ref?: string; credit?: string }) => a.source === 'reference' && (a.ref === rid || (!a.ref && !!r && a.credit === r.name));
   for (const a of p.assets.filter(mine)) removeAsset(p, a.id);
-  p.characters = p.characters.filter((c) => !(c.fromRef?.ref === rid && c.fromRef.created));
+  const gone = opts.allCharacters ? p.characters : p.characters.filter((c) => c.fromRef?.ref === rid && c.fromRef.created);
+  for (const c of gone) for (const id of new Set([...Object.values(c.custom?.expressions ?? {}), ...Object.values(c.custom?.talking ?? {})])) removeAsset(p, id as string);
+  p.characters = p.characters.filter((c) => !gone.includes(c));
   for (const c of p.characters) if (c.fromRef?.ref === rid) { if (c.fromRef.lookBefore) c.look = c.fromRef.lookBefore; delete c.fromRef; }
   if (r?.subtitle && p.subtitle?.detected && JSON.stringify(p.subtitle) === JSON.stringify(r.subtitle)) p.subtitle = undefined;
   fs.rmSync(refDir(pid, rid), { recursive: true, force: true });

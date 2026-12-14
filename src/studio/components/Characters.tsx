@@ -22,6 +22,14 @@ export function Characters({ project, onChange }: { project: Project; onChange: 
   const [refs, setRefs] = useState<ClipAnalysis[]>([]);
   useEffect(() => { void api.references(project.id).then((rs) => setRefs(rs.filter((r) => r.status === 'ready'))).catch(() => {}); }, [project.id]);
   const reloadProject = async () => onChange(await api.project(project.id));
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const toggle = (id: string) => setPicked((x) => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const removeChars = (ids: string[]) => {
+    if (!ids.length) return;
+    const names = project.characters.filter((c) => ids.includes(c.id)).map((c) => c.name).join('، ');
+    if (!confirm(`${fa(ids.length)} شخصیت حذف بشه؟\n${names}\n\nطرح و تصویرهاشون هم پاک می‌شه و برگشت ندارد.`)) return;
+    void run('delc', async () => { for (const id of ids) await api.deleteCharacter(project.id, id); setPicked(new Set()); await reloadProject(); }, 'حذف شد');
+  };
   if (cur) return <CharacterEditor project={project} c={cur} onBack={() => setSel(null)} onChange={replace} onProject={onChange} />;
   return (
     <div className="col" style={{ gap: 18 }}>
@@ -46,16 +54,25 @@ export function Characters({ project, onChange }: { project: Project; onChange: 
             <div style={{ marginTop: 10 }}>
               <CharacterKit project={project} r={r} onDone={() => void reloadProject()} />
               <button className="btn sm" style={{ marginTop: 8, marginInlineEnd: 8 }} disabled={!!busy} onClick={() => run('au', async () => { const o = await api.autoAssign(project.id, r.id); await reloadProject(); void o; }, 'اعمال خودکار انجام شد؛ شخصیت‌ها رو پایین ببین')}>⚡ اعمال خودکار</button>
-              <button className="btn sm danger" style={{ marginTop: 8, marginInlineEnd: 8 }} onClick={() => { if (confirm(`کلیپ «${r.name}» و همهٔ داده‌های استخراج‌شده ازش (فیگورها، پس‌زمینه‌ها، شخصیت‌های ساخته‌شده از اون، سبک) حذف بشه؟`)) void run('dr', async () => { await api.deleteReference(project.id, r.id); setRefs((x) => x.filter((y) => y.id !== r.id)); await reloadProject(); }, 'کلیپ و داده‌هاش حذف شد'); }}>حذف کلیپ و همهٔ داده‌هایش</button>
+              <button className="btn sm danger" style={{ marginTop: 8, marginInlineEnd: 8 }} onClick={() => { if (confirm(`کلیپ «${r.name}» و همهٔ داده‌های استخراج‌شده ازش (فیگورها، پس‌زمینه‌ها، شخصیت‌های ساخته‌شده از اون، سبک) حذف بشه؟`)) void run('dr', async () => { await api.deleteReference(project.id, r.id, confirm('همهٔ شخصیت‌های پروژه هم حذف بشن؟\n(تأیید = همه حذف شن؛ انصراف = فقط شخصیت‌هایی که از همین کلیپ ساخته شدن)')); setRefs((x) => x.filter((y) => y.id !== r.id)); await reloadProject(); }, 'کلیپ و داده‌هاش حذف شد'); }}>حذف کلیپ و همهٔ داده‌هایش</button>
               <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={() => run('ra', async () => { await api.reanalyze(project.id, r.id); go({ page: 'project', id: project.id, tab: 'sources' }); }, 'تحلیل دوباره شروع شد؛ بعدش برگرد اینجا')}>تحلیل دوبارهٔ این کلیپ</button>
             </div>
           </details>
         )) : <div className="small dim">کلیپ مرجعی نیست. در مرحلهٔ «۱. منابع» اضافه‌ش کن.</div>}
       </div>
-      {project.characters.length ? (
+      {project.characters.length ? (<>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn sm" onClick={() => setPicked(picked.size === project.characters.length ? new Set() : new Set(project.characters.map((c) => c.id)))}>{picked.size === project.characters.length ? 'لغو انتخاب' : 'انتخاب همه'}</button>
+          <button className="btn sm danger" disabled={!picked.size || !!busy} onClick={() => removeChars([...picked])}>🗑 حذف {fa(picked.size)} انتخاب‌شده</button>
+        </div>
         <div className="cards">
           {project.characters.map((c) => (
-            <div key={c.id} className="card click" onClick={() => setSel(c.id)} style={{ padding: 10 }}>
+            <div key={c.id} className="card click" onClick={() => setSel(c.id)} style={{ padding: 10, position: 'relative', outline: picked.has(c.id) ? '2px solid var(--brand)' : undefined }}>
+              <div className="row" style={{ position: 'absolute', top: 8, insetInlineStart: 8, insetInlineEnd: 8, zIndex: 1 }} onClick={(e) => e.stopPropagation()}>
+                <input type="checkbox" checked={picked.has(c.id)} onChange={() => toggle(c.id)} title="انتخاب" />
+                <div className="spacer" />
+                <button className="btn sm danger" title="حذف این شخصیت" onClick={() => removeChars([c.id])}>🗑</button>
+              </div>
               <CharacterCanvas project={project} c={c} height={250} />
               <div className="row" style={{ marginTop: 8 }}>
                 <span className="dot" style={{ width: 10, height: 10, borderRadius: 5, background: c.color }} />
@@ -65,7 +82,7 @@ export function Characters({ project, onChange }: { project: Project; onChange: 
             </div>
           ))}
         </div>
-      ) : <div className="empty">هنوز شخصیتی نیست. یک سناریو بنویس و «تحلیل» رو بزن، یا این‌جا اضافه کن.</div>}
+      </>) : <div className="empty">هنوز شخصیتی نیست. یک سناریو بنویس و «تحلیل» رو بزن، یا این‌جا اضافه کن.</div>}
     </div>
   );
 }
