@@ -43,14 +43,15 @@ export interface Asset {
   width?: number;
   height?: number;
   duration?: number;
-  source: 'upload' | 'cloudflare' | 'freesound' | 'gemini' | 'generated';
+  source: 'upload' | 'cloudflare' | 'freesound' | 'gemini' | 'generated' | 'reference' | 'repo';
   credit?: string;
   createdAt: string;
 }
 
 export type Role =
   | 'girl' | 'boy' | 'teenGirl' | 'teenBoy' | 'woman' | 'man'
-  | 'grandma' | 'grandpa' | 'baby' | 'narrator' | 'cat' | 'dog' | 'crowd' | 'creature';
+  | 'grandma' | 'grandpa' | 'baby' | 'narrator' | 'cat' | 'dog' | 'crowd' | 'creature'
+  | 'monkey' | 'rabbit' | 'bear' | 'bird';
 
 export type Expression =
   | 'neutral' | 'happy' | 'laugh' | 'sad' | 'angry' | 'surprised' | 'scared'
@@ -114,6 +115,8 @@ export interface Character {
   look: CharacterLook;
   voice: VoiceSpec;
   custom?: CustomArt;    // user designed artwork replaces procedural drawing
+  /** a group that speaks as one (e.g. «میمون‌ها»): number of members drawn on stage */
+  group?: number;
   seed: number;
 }
 
@@ -131,6 +134,14 @@ export interface Project {
   assets: Asset[];
   /** location slug -> background asset id (user upload or AI generated) */
   locations: Record<string, string>;
+  /** visual/edit style learned from reference clips (applied to every episode) */
+  style?: StyleProfile;
+  /** ids of analysed reference clips belonging to the project */
+  references?: string[];
+  /** repository the project's files are synced from */
+  repo?: RepoSource;
+  /** subtitle look (defaults by kind/style; can be learned from a reference clip) */
+  subtitle?: SubtitleStyle;
   createdAt: string;
   updatedAt: string;
 }
@@ -224,6 +235,11 @@ export interface Episode {
   /** per line voice clips: lineKey -> asset id */
   voices: Record<string, VoiceClip>;
   analysis?: ScriptAnalysis; // rule-based analysis snapshot (no AI)
+  /** reference clips given for this episode (override the project style) */
+  referenceIds?: string[];
+  style?: StyleProfile;
+  /** repo path this episode's script was imported from */
+  sourcePath?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -333,4 +349,90 @@ export interface FormatSpec {
   /** safe area insets as fraction of height/width */
   safe: { top: number; bottom: number; left: number; right: number };
   cta: 'instagram' | 'youtube';
+}
+
+// ------------------------------------------------------- reference clips ----
+// Everything below is measured with code (ffmpeg decode + signal processing);
+// no vision or speech model is involved.
+
+export type ShotScale = 'wide' | 'medium' | 'closeup' | 'xcu' | 'unknown';
+export type ClipTransition = 'cut' | 'fade' | 'dip' | 'flash' | 'dissolve';
+
+export interface ClipShot {
+  start: number; end: number;
+  scale: ShotScale; scaleConfidence: number;   // 0..1
+  move: CameraMove; zoom: number; panX: number; panY: number; shake: number;
+  transitionIn: ClipTransition;
+  brightness: number; saturation: number; warmth: number;
+  colors: string[];
+  subjects: number;          // estimated number of moving figures
+  keyframe: string;          // file name inside the reference folder
+  thumb: string;
+}
+
+export interface SpeechSegment { start: number; end: number; f0: number; voice: 'child' | 'female' | 'male' | 'unknown'; speaker: number }
+
+export interface ClipAnalysis {
+  id: string;
+  name: string;
+  file: string;              // source video file (inside the reference folder)
+  source: 'upload' | 'repo';
+  status: 'analyzing' | 'ready' | 'error';
+  error?: string;
+  createdAt: string;
+  meta: { duration: number; width: number; height: number; fps: number; aspect: string; hasAudio: boolean };
+  shots: ClipShot[];
+  stats: {
+    shotCount: number; avgShot: number; medianShot: number; cutsPerMin: number;
+    scaleMix: Partial<Record<ShotScale, number>>; moveMix: Partial<Record<CameraMove, number>>; transitionMix: Partial<Record<ClipTransition, number>>;
+  };
+  palette: string[];
+  suggestedPalette: Palette;
+  grade: { brightness: number; saturation: number; warmth: number };
+  kindGuess: ProjectKind;
+  audio: { lufs: number; bpm: number; beatStrength: number; speechRatio: number; mood: MusicMood; segments: SpeechSegment[]; speakers: { id: number; voice: SpeechSegment['voice']; f0: number; seconds: number }[] } | null;
+  subtitle: SubtitleStyle | null;
+  /** which episode it was given for (undefined = whole project) */
+  episodeId?: string;
+  /** clean background plates (figures + subtitles removed and filled) — usable as locations */
+  plates: { id: string; file: string; shots: number[]; width: number; height: number }[];
+  /** cut-out figures found by motion/background subtraction — usable as character art */
+  candidates: { id: string; file: string; shot: number; box: [number, number, number, number]; colors: string[]; heightRatio: number; group: number; kind: 'figure' | 'face' | 'prop' }[];
+}
+
+export interface StyleProfile {
+  sourceIds: string[];
+  label: string;
+  avgShot: number;           // seconds per shot to aim for
+  scaleWeights: Partial<Record<ShotType, number>>;
+  moveWeights: Partial<Record<CameraMove, number>>;
+  transitionWeights: Partial<Record<TransitionKind, number>>;
+  mood?: MusicMood;
+  targetLufs: number;
+  aspect?: string;
+}
+
+export interface RepoSource {
+  url: string;
+  ref?: string;
+  path?: string;             // optional sub folder
+  lastSync?: string;
+  commit?: string;
+  /** repo path -> what it became */
+  files: Record<string, { sha: string; kind: string; target?: string }>;
+}
+
+export interface SubtitleStyle {
+  style: 'box' | 'shadow' | 'karaoke';
+  /** burn subtitles into the video (an .srt/.vtt is always exported too) */
+  burn: boolean;
+  /** vertical centre as fraction of frame height (0 = auto by format safe area) */
+  y: number;
+  size: number;              // text scale multiplier
+  boxColor: string;
+  boxAlpha: number;
+  textColor: string;
+  chip: boolean;             // speaker name chip above the box
+  chipColor?: string;        // fixed chip colour; default = character colour
+  detected?: boolean;        // learned from a reference clip
 }

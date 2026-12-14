@@ -11,6 +11,7 @@ fs.mkdirSync(PROJECTS, { recursive: true });
 const safe = (id: string) => { if (!/^[\p{L}\p{N}_.-]+$/u.test(id)) throw new Error('invalid id'); return id; };
 export const projectDir = (id: string) => path.join(PROJECTS, safe(id));
 export const assetsDir = (id: string) => path.join(projectDir(id), 'assets');
+export const tmpDir = () => { const d = path.join(DATA_DIR, 'tmp'); fs.mkdirSync(d, { recursive: true }); return d; };
 export const exportsDir = (pid: string, eid: string) => path.join(projectDir(pid), 'exports', safe(eid));
 
 function readJson<T>(f: string): T { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; }
@@ -71,6 +72,8 @@ export const assetPath = (p: Project, a: Asset) => path.join(assetsDir(p.id), a.
 // ---------------------------------------------------------------- settings ----
 export interface Settings {
   geminiKeys: string[];
+  /** optional, only for importing private repositories */
+  githubToken?: string;
   geminiTtsModel: string;
   cloudflare: { accountId: string; token: string }[];
   cloudflareModel: string;
@@ -95,6 +98,7 @@ export function maskSettings(s: Settings) {
     gemini: s.geminiKeys.map((k, index) => ({ index, fingerprint: fingerprint(k), exhausted: ex(k) })),
     cloudflare: s.cloudflare.map((c, index) => ({ index, accountId: c.accountId.slice(0, 6) + '…', fingerprint: fingerprint(c.token), exhausted: ex(c.token) })),
     geminiTtsModel: s.geminiTtsModel, cloudflareModel: s.cloudflareModel,
+    github: s.githubToken ? fingerprint(s.githubToken) : null,
     fromEnv: { gemini: !!process.env.GEMINI_API_KEYS, cloudflare: !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKENS) },
   };
 }

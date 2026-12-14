@@ -28,9 +28,8 @@ export function frameShot(shot: TLShot, subjects: Subject[], all: Subject[], asp
       h = Math.min(h, portrait ? 2700 : 1250);
       if (!portrait) h = Math.max(h, shot.shot === 'two' ? 820 : 1000);
       cx = (minX + maxX) / 2;
-      // ground sits at ~80% (landscape) / 70% (portrait) of the frame
-      cy = GROUND_Y - h * (portrait ? 0.2 : 0.3) + h * 0 ;
-      cy = GROUND_Y + h * (portrait ? 0.2 : 0.17) - h / 2;
+      // ground line at ~76% (landscape) / ~63% (portrait) of the frame: feet stay above the subtitle band
+      cy = GROUND_Y - h * (portrait ? 0.13 : 0.26);
       break;
     }
     case 'medium': {

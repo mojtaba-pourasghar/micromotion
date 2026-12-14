@@ -13,14 +13,18 @@ import type { AssetKind, Character, Episode, FormatId, Project } from '../core/t
 import * as store from './store';
 import { buildTimeline, exportEpisode, generateBackgrounds, generateVoices, listExports, mixEpisode, renderStill } from './pipeline';
 import { ttsPrompt } from './providers';
+import { addReference, cropFigure, correctShot, deleteReference, getReference, listReferences, refDir, runAnalysis, skeletonOf, usePlate, useCandidate } from './references';
+import { importRepo, parseRepoUrl } from './repo';
+import { toWav } from './analyze/media';
+import { subtitleOf } from '../core/overlays';
 
 const PORT = Number(process.env.PORT ?? 5174);
 
 // ------------------------------------------------------------------- jobs ----
-interface Job { id: string; kind: string; progress: number; message: string; status: 'running' | 'done' | 'error'; result?: unknown; error?: string; startedAt: number }
+interface Job { id: string; kind: string; projectId?: string; episodeId?: string; ref?: string; progress: number; message: string; status: 'running' | 'done' | 'error'; result?: unknown; error?: string; startedAt: number }
 const jobs = new Map<string, Job>();
-function startJob(kind: string, fn: (p: (v: number, m: string) => void) => Promise<unknown>) {
-  const job: Job = { id: 'j_' + uid(), kind, progress: 0, message: 'شروع…', status: 'running', startedAt: Date.now() };
+function startJob(kind: string, fn: (p: (v: number, m: string) => void) => Promise<unknown>, scope: { projectId?: string; episodeId?: string; ref?: string } = {}) {
+  const job: Job = { id: 'j_' + uid(), kind, progress: 0, message: 'شروع…', status: 'running', startedAt: Date.now(), ...scope };
   jobs.set(job.id, job);
   fn((v, m) => { job.progress = v; job.message = m; })
     .then((r) => { job.status = 'done'; job.progress = 1; job.result = r; })
@@ -57,7 +61,7 @@ const SENT = Symbol('sent');
 // ---------------------------------------------------------------- settings ----
 route('GET', '/api/settings', () => store.maskSettings(store.getSettings()));
 route('PUT', '/api/settings', (_q, _s, _p, body) => {
-  const b = body as { addGeminiKey?: string; removeGemini?: number; addCloudflare?: { accountId: string; token: string }; removeCloudflare?: number; geminiTtsModel?: string; cloudflareModel?: string; resetQuota?: boolean };
+  const b = body as { addGeminiKey?: string; removeGemini?: number; addCloudflare?: { accountId: string; token: string }; removeCloudflare?: number; geminiTtsModel?: string; cloudflareModel?: string; resetQuota?: boolean; githubToken?: string };
   const s = store.getSettings();
   if (b.addGeminiKey?.trim()) s.geminiKeys.push(b.addGeminiKey.trim());
   if (b.removeGemini !== undefined) s.geminiKeys.splice(b.removeGemini, 1);
@@ -66,6 +70,7 @@ route('PUT', '/api/settings', (_q, _s, _p, body) => {
   if (b.geminiTtsModel) s.geminiTtsModel = b.geminiTtsModel;
   if (b.cloudflareModel) s.cloudflareModel = b.cloudflareModel;
   if (b.resetQuota) s.exhausted = {};
+  if (b.githubToken !== undefined) s.githubToken = b.githubToken.trim() || undefined;
   store.saveSettings(s);
   return store.maskSettings(s);
 });
@@ -127,11 +132,14 @@ route('POST', '/api/projects/:p/characters/:c/tts-preview', (_q, _s, { p, c }, b
 });
 
 // assets (JSON upload with base64)
-route('POST', '/api/projects/:p/assets', (_q, _s, { p }, body) => {
+route('POST', '/api/projects/:p/assets', async (_q, _s, { p }, body) => {
   const pr = store.getProject(p);
   const b = body as { kind: AssetKind; name: string; mime: string; data: string; role?: string; target?: string; expression?: string; credit?: string };
   if (!b?.data) throw new HttpError(400, 'فایل خالی است');
-  const a = store.addAsset(pr, b.kind, b.name || b.kind, b.mime, Buffer.from(b.data.replace(/^data:[^,]+,/, ''), 'base64'), 'upload', { credit: b.credit });
+  let bytes: Buffer = Buffer.from(b.data.replace(/^data:[^,]+,/, ''), 'base64'); let mime = b.mime;
+  // any audio format is accepted: converted to WAV with ffmpeg
+  if (['music', 'sfx', 'ambience'].includes(b.kind) && !/wav/.test(mime)) { bytes = await toWav(bytes); mime = 'audio/wav'; }
+  const a = store.addAsset(pr, b.kind, b.name || b.kind, mime, bytes, 'upload', { credit: b.credit });
   if (b.kind === 'logo') pr.logoAssetId = a.id;
   if (b.kind === 'background') pr.locations[slugify(b.target || b.name)] = a.id;
   if (b.kind === 'character' && b.target) {
@@ -181,6 +189,7 @@ route('GET', '/api/projects/:p/episodes/:e', (_q, _s, { p, e }) => store.getEpis
 route('PUT', '/api/projects/:p/episodes/:e', (_q, _s, { p, e }, body) => {
   const cur = store.getEpisode(p, e); const b = body as Partial<Episode>;
   const next = { ...cur, ...b, id: cur.id, projectId: cur.projectId, voices: cur.voices };
+  if ((b as { style?: unknown }).style === null) delete next.style;
   if (b.script !== undefined) { const pr = store.getProject(p); next.title = parseScript(b.script, pr.kind).title || next.title; syncCast(pr, b.script); store.saveProject(pr); }
   return store.saveEpisode(next);
 });
@@ -209,6 +218,54 @@ route('GET', '/api/projects/:p/episodes/:e/exports', (_q, _s, { p, e }) => listE
 route('GET', '/api/projects/:p/episodes/:e/exports/:file', (req, res, { p, e, file }) => sendFile(res, path.join(store.exportsDir(p, e), path.basename(decodeURIComponent(file))), new URL(req.url!, 'http://x').searchParams.has('download')));
 route('GET', '/api/jobs/:id', (_q, _s, { id }) => { const j = jobs.get(id); if (!j) throw new HttpError(404, 'job not found'); return j; });
 
+// ------------------------------------------------------ reference clips ----
+// raw streaming upload (videos are large): POST body = file bytes
+route('POST', '/api/projects/:p/references/upload', async (req, _s, { p }) => {
+  store.getProject(p);
+  const u = new URL(req.url!, 'http://x'); const name = (u.searchParams.get('name') || 'clip').slice(0, 120); const eid = u.searchParams.get('episode') || undefined;
+  const ext = (u.searchParams.get('ext') || 'mp4').replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'mp4';
+  const tmp = path.join(store.tmpDir(), `${uid()}.${ext}`);
+  await new Promise<void>((res, rej) => { const w = fs.createWriteStream(tmp); req.pipe(w); w.on('finish', res); w.on('error', rej); req.on('error', rej); });
+  if (!fs.statSync(tmp).size) { fs.rmSync(tmp, { force: true }); throw new HttpError(400, 'فایل خالی رسید'); }
+  const r = addReference(p, tmp, name, 'upload', eid);
+  const job = startJob('analyze', (prog) => runAnalysis(p, r.id, prog), { projectId: p, episodeId: eid, ref: r.id });
+  return { reference: r, job };
+});
+route('GET', '/api/projects/:p/references', (_q, _s, { p }) => listReferences(p));
+route('GET', '/api/projects/:p/references/:r', (_q, _s, { p, r }) => getReference(p, r));
+route('DELETE', '/api/projects/:p/references/:r', (_q, _s, { p, r }) => {
+  const ref = getReference(p, r);
+  if (ref.episodeId) { const e = store.getEpisode(p, ref.episodeId); e.referenceIds = (e.referenceIds ?? []).filter((x) => x !== r); store.saveEpisode(e); }
+  deleteReference(p, r); return { ok: true };
+});
+route('GET', '/api/projects/:p/references/:r/files/:f', (_q, res, { p, r, f }) => sendFile(res, path.join(refDir(p, r), path.basename(f))));
+route('POST', '/api/projects/:p/references/:r/reanalyze', (_q, _s, { p, r }) => startJob('analyze', (prog) => runAnalysis(p, r, prog), { projectId: p, ref: r }));
+route('PUT', '/api/projects/:p/references/:r/shots/:i', (_q, _s, { p, r, i }, body) => correctShot(p, r, +i, body as never));
+route('POST', '/api/projects/:p/references/:r/plates/:id/use', (_q, _s, { p, r, id }, body) => usePlate(p, r, id, (body as { location: string }).location));
+route('POST', '/api/projects/:p/references/:r/figures/:id/use', (_q, _s, { p, r, id }, body) => useCandidate(p, r, id, body as never));
+route('POST', '/api/projects/:p/references/:r/crop', (_q, _s, { p, r }, body) => { const b = body as { shot: number; box: [number, number, number, number] }; return cropFigure(p, r, b.shot, b.box); });
+route('GET', '/api/projects/:p/references/:r/skeleton', (req, _s, { p, r }) => ({ script: skeletonOf(p, r, new URL(req.url!, 'http://x').searchParams.get('title') ?? undefined) }));
+route('POST', '/api/projects/:p/references/:r/apply', (_q, _s, { p, r }, body) => {
+  // apply learned parts on demand: palette, subtitle look, project kind
+  const b = body as { palette?: boolean; subtitle?: boolean };
+  const ref = getReference(p, r); const pr = store.getProject(p);
+  if (b.palette) pr.palette = ref.suggestedPalette;
+  if (b.subtitle && ref.subtitle) pr.subtitle = ref.subtitle;
+  return store.saveProject(pr);
+});
+route('PUT', '/api/projects/:p/subtitle', (_q, _s, { p }, body) => { const pr = store.getProject(p); pr.subtitle = { ...subtitleOf(pr), ...(body as object), detected: false }; return store.saveProject(pr); });
+route('GET', '/api/projects/:p/jobs', (_q, _s, { p }) => [...jobs.values()].filter((j) => j.projectId === p && (j.status === 'running' || Date.now() - j.startedAt < 120_000)));
+
+// ------------------------------------------------------------- repository ----
+route('POST', '/api/projects/:p/repo', (_q, _s, { p }, body) => {
+  const b = body as { url?: string; ref?: string; path?: string };
+  const pr = store.getProject(p); const url = b?.url?.trim() || pr.repo?.url;
+  if (!url) throw new HttpError(400, 'آدرس ریپو لازم است');
+  parseRepoUrl(url);
+  return startJob('repo', (prog) => importRepo(p, { url, ref: b?.ref || (url === pr.repo?.url ? pr.repo?.ref : undefined), path: b?.path || (url === pr.repo?.url ? pr.repo?.path : undefined) }, prog), { projectId: p });
+});
+route('DELETE', '/api/projects/:p/repo', (_q, _s, { p }) => { const pr = store.getProject(p); delete pr.repo; return store.saveProject(pr); });
+
 // ------------------------------------------------------------------ server ----
 const DIST = path.resolve('dist');
 const server = http.createServer(async (req, res) => {
@@ -219,7 +276,8 @@ const server = http.createServer(async (req, res) => {
       if (!r) throw new HttpError(404, 'no route');
       const m = url.pathname.match(r.re)!; const params: Record<string, string> = {};
       r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
-      const body = req.method === 'GET' ? undefined : await readBody(req);
+      // streaming uploads read the request themselves
+      const body = req.method === 'GET' || url.pathname.endsWith('/references/upload') ? undefined : await readBody(req);
       const out = await r.h(req, res, params, body);
       if (out === SENT) return;
       const json = JSON.stringify(out ?? null);
@@ -233,7 +291,7 @@ const server = http.createServer(async (req, res) => {
     if (fs.existsSync(path.join(DIST, 'index.html'))) return void sendFile(res, path.join(DIST, 'index.html'));
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end('MicroMotion API is running. Start the studio with `npm run dev` and open http://localhost:5173');
   } catch (e) {
-    const status = (e as HttpError).status ?? 500;
+    const status = (e as HttpError).status ?? (/not found|پیدا نشد/.test((e as Error).message) ? 404 : 500);
     if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: (e as Error).message })); }
     if (status >= 500) console.error(e);
   }

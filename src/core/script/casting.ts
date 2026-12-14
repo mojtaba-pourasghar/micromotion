@@ -13,6 +13,10 @@ const ROLE_RULES: RoleRule[] = [
   { re: /(راوی|گوینده|narrator)/i, role: 'narrator', age: 35, gender: 'neutral' },
   { re: /(گربه|پیشی|cat)/i, role: 'cat', age: 5, gender: 'neutral' },
   { re: /(سگ|هاپو|dog)/i, role: 'dog', age: 5, gender: 'neutral' },
+  { re: /(میمون|monkey)/i, role: 'monkey', age: 5, gender: 'neutral' },
+  { re: /(خرگوش|rabbit|bunny)/i, role: 'rabbit', age: 5, gender: 'neutral' },
+  { re: /(خرس|bear)/i, role: 'bear', age: 8, gender: 'neutral' },
+  { re: /(پرنده|گنجشک|طوطی|جوجه|bird|parrot)/i, role: 'bird', age: 3, gender: 'neutral' },
   { re: /(بچه‌ها|مردم|جمعیت|همه|بچه ها)/, role: 'crowd', age: 20, gender: 'neutral' },
   { re: /(نوزاد|کوچولو|نی‌نی|بچه کوچیک)/, role: 'baby', age: 4, gender: 'neutral' },
   { re: /(دختر ?کوچ|دخترک|دختر بچه)/, role: 'girl', age: 8, gender: 'female' },
@@ -87,6 +91,10 @@ const VOICE_POOLS: Record<Role, { voices: string[]; pitch: number; rate: number;
   dog: { voices: ['Fenrir', 'Sadachbia'], pitch: 1, rate: 1.05, persona: 'an excited friendly talking dog' },
   crowd: { voices: ['Zubenelgenubi', 'Umbriel'], pitch: 0, rate: 1, persona: 'a group of people speaking together, cheerful crowd' },
   creature: { voices: ['Enceladus', 'Algenib'], pitch: -3, rate: 0.95, persona: 'a mysterious creature with a deep breathy voice' },
+  monkey: { voices: ['Puck', 'Fenrir', 'Sadachbia'], pitch: 2.5, rate: 1.08, persona: 'a cheeky, excitable cartoon monkey' },
+  rabbit: { voices: ['Laomedeia', 'Leda', 'Puck'], pitch: 3, rate: 1.06, persona: 'a quick, jumpy cartoon rabbit' },
+  bear: { voices: ['Algenib', 'Charon', 'Orus'], pitch: -2, rate: 0.92, persona: 'a big gentle cartoon bear with a slow low voice' },
+  bird: { voices: ['Autonoe', 'Zephyr', 'Puck'], pitch: 4, rate: 1.1, persona: 'a chirpy little cartoon bird' },
 };
 
 export function castVoice(role: Role, gender: 'female' | 'male' | 'neutral', used: Set<string>, seed: number): VoiceSpec {
@@ -166,9 +174,11 @@ export function designLook(role: Role, gender: string, name: string, desc: strin
   if (/بور|طلایی/.test(desc)) look.hair = '#d9a441';
   const COLORS: [string, string][] = [['زرد', '#f2c230'], ['قرمز', '#e4473b'], ['آبی', '#3a78d8'], ['سبز', '#3fa66b'], ['بنفش', '#7b4bc4'], ['صورتی', '#ff8fb8'], ['نارنجی', '#f28c28'], ['فیروزه', '#25b5a8'], ['مشکی', '#2b2b33'], ['سفید', '#f2f2f2'], ['قهوه', '#7a4a2a'], ['طوسی', '#8a8a96']];
   const colorAfter = (words: string) => {
-    const m = desc.match(new RegExp(`(?:${words})\\s*(?:ی)?\\s*([\\p{L}\u200c]+)`, 'u'));
+    // colour within the next two words: «کلاه حصیری آبی»، «روسری زرد»
+    const m = desc.match(new RegExp(`(?:${words})\\s*(?:ی)?\\s*([\\p{L}\u200c]+)(?:\\s+([\\p{L}\u200c]+))?`, 'u'));
     if (!m) return undefined;
-    return COLORS.find(([w]) => m[1].startsWith(w))?.[1];
+    for (const w of [m[1], m[2]]) { const c = w && COLORS.find(([cw]) => w.startsWith(cw))?.[1]; if (c) return c; }
+    return undefined;
   };
   const outfitC = colorAfter('لباس|هودی|ژاکت|پیراهن|کت|پیشبند|بدن');
   const hatC = colorAfter('روسری|کلاه');
@@ -195,13 +205,25 @@ export function createCharacter(
   const used = new Set(existing.map((c) => c.voice.voiceName));
   const voice = castVoice(role, gender, used, seed);
   const look = designLook(role, gender, name, description, palette, seed);
+  const group = groupSize(name, description, role);
   return {
+    ...(group ? { group } : {}),
     id: 'c_' + seed.toString(36),
     name, aliases: [], role, age, gender,
     personality: description,
     color: role === 'narrator' ? '#d9a11a' : CHIP_COLORS[existing.length % CHIP_COLORS.length],
     style, look, voice, seed,
   };
+}
+
+const ANIMALS: Role[] = ['cat', 'dog', 'monkey', 'rabbit', 'bear', 'bird'];
+/** «میمون‌ها», «گربه‌ها», «۵ تا میمون» → a group drawn as several members speaking as one */
+export function groupSize(name: string, description: string, role: Role): number | undefined {
+  if (!ANIMALS.includes(role)) return undefined;
+  const n = toEnDigits(`${name} ${description}`).match(/(\d+)\s*(تا|عدد|نفر)?\s*(میمون|گربه|سگ|خرگوش|خرس|پرنده|جوجه)/);
+  if (n) return Math.max(2, Math.min(7, +n[1]));
+  if (/(‌|\s)?(ها|های|ان)$/.test(name.trim()) && name.trim().length > 3) return 4;
+  return undefined;
 }
 
 export function findCharacter(chars: Character[], name: string): Character | undefined {
@@ -212,4 +234,5 @@ export function findCharacter(chars: Character[], name: string): Character | und
 export const ROLE_FA: Record<Role, string> = {
   girl: 'دختربچه', boy: 'پسربچه', teenGirl: 'دختر نوجوان', teenBoy: 'پسر نوجوان', woman: 'زن', man: 'مرد',
   grandma: 'مادربزرگ', grandpa: 'پدربزرگ', baby: 'کودک خردسال', narrator: 'راوی', cat: 'گربه', dog: 'سگ', crowd: 'جمعیت', creature: 'موجود',
+  monkey: 'میمون', rabbit: 'خرگوش', bear: 'خرس', bird: 'پرنده',
 };

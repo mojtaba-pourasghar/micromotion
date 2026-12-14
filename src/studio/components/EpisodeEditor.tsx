@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { Episode, FormatId, Timeline } from '../../core/types';
+import type { ClipAnalysis, Episode, FormatId, Timeline } from '../../core/types';
 import { FORMATS } from '../../core/formats';
 import { api, waitJob, type Analysis, type Job, type ProjectFull } from '../api';
 import { go } from '../App';
 import { Player } from './Player';
 import { ScriptHelp } from './ScriptHelp';
-import { Progress, Seg, fa, fmtSize, useAction, useToast } from './ui';
+import { ReferenceList } from './References';
+import { Drop, Progress, Seg, fa, fmtSize, useAction, useToast } from './ui';
 
 export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
   const [project, setProject] = useState<ProjectFull | null>(null);
@@ -86,6 +87,7 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
           {showHelp && <div className="card"><ScriptHelp kind={project.kind} /></div>}
           <textarea className="input script" value={script} onChange={(e) => onScript(e.target.value)} spellCheck={false}
             onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); void run('save', () => save()); } }} />
+          <EpisodeInputs project={project} ep={ep} script={script} setScript={onScript} onChanged={() => void refreshAll()} />
           {analysis && (
             <div className="card">
               <div className="row" style={{ marginBottom: 8 }}><h3>تحلیل استودیو</h3><div className="spacer" />
@@ -143,7 +145,7 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
                 <div className="spacer" />
                 <button className="btn primary" disabled={!!busy || !outFormats.length} onClick={() => runJob('x', () => api.export(pid, eid, outFormats), 'خروجی آماده شد')}>رندر ویدیو + کاور + کپشن</button>
               </div>
-              <span className="small dim">ویدیو H.264 با صدای AAC، بلندی صدا استاندارد ‎-14 LUFS. کاور یوتیوب، کاور ریلز و پست، و کپشن اینستاگرام هم ساخته می‌شن.</span>
+              <span className="small dim">ویدیو H.264 با صدای AAC، بلندی صدا استاندارد ‎-14 LUFS. کاور یوتیوب، کاور ریلز و پست، کپشن اینستاگرام و فایل زیرنویس SRT/VTT هم ساخته می‌شن (سبک زیرنویس در «برند و ساختار»).</span>
             </div>
           </div>
 
@@ -188,5 +190,62 @@ function Outputs({ pid, eid, videos, covers, files }: { pid: string; eid: string
       ))}
       <div className="row small">{files.filter((f) => !f.name.endsWith('.mp4') && !f.name.startsWith('cover-')).map((f) => <a key={f.name} className="chip" href={api.exportUrl(pid, eid, f.name, true)}>{f.name}</a>)}</div>
     </div>
+  );
+}
+
+/** per-episode inputs: scenario file, new reference clips, new images */
+function EpisodeInputs({ project, ep, script, setScript, onChanged }: { project: ProjectFull; ep: Episode; script: string; setScript: (v: string) => void; onChanged: () => void }) {
+  const [refs, setRefs] = useState<ClipAnalysis[]>([]);
+  const [loc, setLoc] = useState('');
+  const { run } = useAction();
+  const toast = useToast();
+  const load = useCallback(() => api.references(project.id).then((rs) => setRefs(rs.filter((r) => r.episodeId === ep.id))).catch(() => {}), [project.id, ep.id]);
+  useEffect(() => { void load(); }, [load]);
+  const analyzing = refs.some((r) => r.status === 'analyzing');
+  useEffect(() => {
+    if (!analyzing) return;
+    const t = window.setInterval(() => void api.references(project.id).then((rs) => {
+      const mine = rs.filter((r) => r.episodeId === ep.id);
+      setRefs(mine);
+      if (!mine.some((r) => r.status === 'analyzing')) { onChanged(); toast('تحلیل کلیپ تمام شد؛ سبکش روی این قسمت اعمال شد'); }
+    }), 2000);
+    return () => clearInterval(t);
+  }, [analyzing, project.id, ep.id, onChanged, toast]);
+  const styleSrc = ep.style ? `کلیپ مرجع همین قسمت (${ep.style.label})` : project.style ? `کلیپ‌های مرجع پروژه (${project.style.label})` : 'پیش‌فرض استودیو';
+  const readText = (f: File) => f.text().then((t) => t.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'));
+  return (
+    <details className="card col" open={!script.trim() || refs.length > 0}>
+      <summary><b>ورودی‌های این قسمت</b> <span className="small muted">سناریو، کلیپ نمونه، تصویر جدید · سبک فعال: {styleSrc}</span></summary>
+      <div className="grid g2" style={{ marginTop: 10 }}>
+        <div className="col">
+          <b className="small">فایل سناریو</b>
+          <Drop accept=".txt,.md,.fountain,text/plain" onFiles={(f) => void readText(f[0].file).then((t) => {
+            if (script.trim() && !confirm('سناریوی فعلی با فایل جایگزین بشه؟ (انصراف = به آخرش اضافه بشه)')) setScript(script.trimEnd() + '\n\n' + t);
+            else setScript(t);
+            toast('سناریو وارد شد');
+          })}>فایل txt یا md سناریو</Drop>
+        </div>
+        <div className="col">
+          <b className="small">تصویر جدید</b>
+          <div className="row" style={{ gap: 4 }}><input className="input" style={{ padding: '4px 8px' }} placeholder="نام محیط (برای پس‌زمینه)" value={loc} onChange={(e) => setLoc(e.target.value)} /></div>
+          <div className="grid g2" style={{ gap: 6 }}>
+            <Drop accept="image/*" onFiles={(f) => { if (!loc.trim()) { alert('اول نام محیط رو بنویس (مثل سرصحنه سناریو)'); return; } void run('bg', async () => { await api.upload(project.id, { kind: 'background', name: loc.trim(), target: loc.trim(), mime: f[0].mime, data: f[0].data }); setLoc(''); onChanged(); }, 'محیط ثبت شد'); }}>پس‌زمینه</Drop>
+            <Drop accept="image/*" multiple onFiles={(f) => void run('img', async () => { for (const x of f) await api.upload(project.id, { kind: 'image', name: x.name, mime: x.mime, data: x.data }); onChanged(); }, `${fa(f.length)} تصویر اضافه شد؛ با [image: نام] صداشون کن`)}>تصویر برای سناریو</Drop>
+          </div>
+          <button className="btn sm ghost" onClick={() => go({ page: 'project', id: project.id, tab: 'characters' })}>تصویر شخصیت ← صفحه شخصیت‌ها</button>
+        </div>
+      </div>
+      <div className="col" style={{ marginTop: 10 }}>
+        <b className="small">کلیپ نمونه برای این قسمت</b>
+        <span className="small muted">اگه می‌خوای این قسمت شبیه یک کلیپ خاص باشه، بده؛ تحلیل می‌شه و سبکش فقط روی همین قسمت اعمال می‌شه. بعد می‌تونی اسکلت سناریو رو از روی روندش بسازی.</span>
+        <ReferenceList project={project} episodeId={ep.id} refs={refs} onOpen={() => go({ page: 'project', id: project.id, tab: 'references' })} onChanged={() => void load()} />
+        {refs.filter((r) => r.status === 'ready').map((r) => (
+          <div key={r.id} className="row small"><span>{r.name}:</span>
+            <button className="btn sm" onClick={() => run('sk', async () => { const { script: sk } = await api.skeleton(project.id, r.id, ep.title); setScript(script.trim() ? script.trimEnd() + '\n\n' + sk.split('\n').filter((l) => !/^(عنوان|قسمت):/.test(l)).join('\n') : sk); }, 'اسکلت به سناریو اضافه شد')}>افزودن اسکلت روند به سناریو</button>
+          </div>
+        ))}
+        {ep.style && <div><button className="btn sm ghost" onClick={() => run('ns', async () => { await api.updateEpisode(project.id, ep.id, { style: null, referenceIds: [] } as unknown as Partial<Episode>); onChanged(); }, 'سبک قسمت برداشته شد')}>برداشتن سبک اختصاصی این قسمت</button></div>}
+      </div>
+    </details>
   );
 }

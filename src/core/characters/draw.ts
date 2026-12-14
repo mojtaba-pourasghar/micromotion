@@ -25,6 +25,9 @@ export interface DrawState {
 export function charHeight(c: Character) {
   const base = c.style === 'stick' ? 0.92 : 1;
   if (c.role === 'cat' || c.role === 'dog') return ADULT_H * 0.36;
+  if (c.role === 'monkey' || c.role === 'rabbit') return ADULT_H * 0.42;
+  if (c.role === 'bear') return ADULT_H * 0.8;
+  if (c.role === 'bird') return ADULT_H * 0.24;
   return ADULT_H * c.look.height * base;
 }
 
@@ -32,6 +35,8 @@ export function charHeight(c: Character) {
 export function headAnchor(c: Character): { y: number; r: number } {
   const H = charHeight(c);
   if (c.role === 'cat' || c.role === 'dog') return { y: -H * 0.72, r: H * 0.25 };
+  if (c.role === 'monkey' || c.role === 'rabbit' || c.role === 'bear') return { y: -H * 0.7, r: H * 0.22 };
+  if (c.role === 'bird') return { y: -H * 0.6, r: H * 0.3 };
   if (c.custom) return { y: -H * 0.82, r: H * 0.14 };
   if (c.style === 'toon') { const kid = c.look.height < 0.85; return { y: -H * (kid ? 0.79 : 0.83), r: H * (kid ? 0.165 : 0.125) }; }
   if (c.style === 'bean') return { y: -H * 0.82, r: H * 0.1 };
@@ -526,6 +531,68 @@ function drawCat(ctx: Ctx, c: Character, s: DrawState, dog = false) {
   circle(ctx, 0, -H * 0.49, H * 0.025, '#f2c230', ink, olw * 0.5);
 }
 
+// ------------------------------------------------- monkey / rabbit / bear ----
+function drawCritter(ctx: Ctx, c: Character, s: DrawState) {
+  const H = charHeight(c); const ink = '#4a2a12'; const olw = H * 0.016;
+  const kind = c.role;
+  const fur = c.look.hair && kind !== 'monkey' ? (kind === 'rabbit' ? '#efe6dc' : '#8a5a33') : '#c9772f';
+  const face = kind === 'monkey' ? '#f6cf98' : kind === 'rabbit' ? '#ffffff' : '#d9a56b';
+  const p = s.pose; const cheer = s.poseName === 'cheer' || s.talking > 0.5;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // tail
+  if (kind === 'monkey') {
+    const tw = Math.sin(s.time * 2.2) * 0.25;
+    ctx.strokeStyle = ink; ctx.lineWidth = H * 0.06; ctx.beginPath(); ctx.moveTo(H * 0.12, -H * 0.2); ctx.bezierCurveTo(H * 0.5, -H * 0.1, H * (0.55 + tw * 0.2), -H * 0.55, H * (0.32 + tw * 0.2), -H * 0.5); ctx.stroke();
+    ctx.strokeStyle = fur; ctx.lineWidth = H * 0.04; ctx.stroke();
+  } else if (kind === 'rabbit') circle(ctx, H * 0.2, -H * 0.18, H * 0.07, '#ffffff', ink, olw);
+  // legs
+  for (const sx of [-1, 1]) { ctx.fillStyle = fur; ctx.beginPath(); ctx.ellipse(sx * H * 0.1, -H * 0.06, H * 0.08, H * 0.07, 0, 0, 7); ctx.fill(); ctx.strokeStyle = ink; ctx.lineWidth = olw; ctx.stroke(); }
+  // body
+  ctx.fillStyle = fur; ctx.beginPath(); ctx.ellipse(0, -H * 0.3, H * 0.18, H * 0.23, 0, 0, 7); ctx.fill(); ctx.strokeStyle = ink; ctx.lineWidth = olw; ctx.stroke();
+  ctx.fillStyle = face; ctx.beginPath(); ctx.ellipse(0, -H * 0.27, H * 0.11, H * 0.16, 0, 0, 7); ctx.fill();
+  // arms (raised when cheering/talking, like the jungle reel)
+  for (const sx of [-1, 1]) {
+    const up = cheer ? -1 : (p.ra[0] + p.la[0]) * 0.2;
+    const ax = sx * H * 0.16, ay = -H * 0.42; const ang = cheer ? sx * (0.5 + 0.15 * Math.sin(s.time * 6 + sx)) - Math.PI / 2 * (1 + up * 0.1) : sx * 0.35 + Math.PI / 2;
+    const ex = ax + Math.cos(ang) * H * 0.22, ey = ay + Math.sin(ang) * H * 0.22;
+    ctx.strokeStyle = ink; ctx.lineWidth = H * 0.075; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.strokeStyle = fur; ctx.lineWidth = H * 0.05; ctx.stroke();
+    circle(ctx, ex, ey, H * 0.04, face, ink, olw * 0.8);
+  }
+  // head
+  const R = H * 0.2; const hy = -H * 0.68 + p.squat * H;
+  ctx.save(); ctx.translate(0, hy); ctx.rotate(p.head * 0.4);
+  if (kind === 'rabbit') for (const sx of [-1, 1]) { ctx.fillStyle = fur; ctx.beginPath(); ctx.ellipse(sx * R * 0.4, -R * 1.45, R * 0.28, R * 0.85, sx * 0.15, 0, 7); ctx.fill(); ctx.strokeStyle = ink; ctx.lineWidth = olw; ctx.stroke(); ctx.fillStyle = '#f7b3c2'; ctx.beginPath(); ctx.ellipse(sx * R * 0.4, -R * 1.4, R * 0.13, R * 0.6, sx * 0.15, 0, 7); ctx.fill(); }
+  else for (const sx of [-1, 1]) { circle(ctx, sx * R * (kind === 'bear' ? 0.75 : 1.0), kind === 'bear' ? -R * 0.75 : -R * 0.05, R * (kind === 'bear' ? 0.32 : 0.36), fur, ink, olw); circle(ctx, sx * R * (kind === 'bear' ? 0.75 : 1.0), kind === 'bear' ? -R * 0.75 : -R * 0.05, R * 0.2, face); }
+  circle(ctx, 0, 0, R, fur, ink, olw);
+  // face mask
+  ctx.fillStyle = face; ctx.beginPath();
+  if (kind === 'monkey') { ctx.ellipse(-R * 0.3, -R * 0.15, R * 0.42, R * 0.5, 0, 0, 7); ctx.ellipse(R * 0.3, -R * 0.15, R * 0.42, R * 0.5, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(0, R * 0.35, R * 0.62, R * 0.45, 0, 0, 7); }
+  else ctx.ellipse(0, R * 0.3, R * 0.5, R * 0.4, 0, 0, 7);
+  ctx.fill();
+  const e = s.expr; const open = Math.max(0.08, e.eyeOpen * (1 - s.blink));
+  for (const sx of [-1, 1]) { ctx.fillStyle = '#1a120c'; ctx.beginPath(); ctx.ellipse(sx * R * 0.3 + e.lookX * R * 0.05, -R * 0.15, R * 0.1, R * 0.14 * open, 0, 0, 7); ctx.fill(); if (open > 0.4) circle(ctx, sx * R * 0.3 + R * 0.04, -R * 0.2, R * 0.035, '#fff'); }
+  circle(ctx, 0, R * 0.18, R * 0.07, kind === 'rabbit' ? '#f7889a' : '#3a2010');
+  drawMouth(ctx, 0, R * 0.45, R * 0.75, e, s.mouth, 'simple');
+  ctx.restore();
+}
+
+function drawBird(ctx: Ctx, c: Character, s: DrawState) {
+  const H = charHeight(c); const ink = '#2a2a2a'; const col = c.look.outfitColor || '#ffcc33';
+  const hop = Math.abs(Math.sin(s.time * 5)) * H * 0.04 * s.talking;
+  ctx.save(); ctx.translate(0, -hop);
+  for (const sx of [-1, 1]) { ctx.strokeStyle = '#e0892a'; ctx.lineWidth = H * 0.03; ctx.beginPath(); ctx.moveTo(sx * H * 0.08, -H * 0.15); ctx.lineTo(sx * H * 0.1, 0); ctx.stroke(); }
+  circle(ctx, 0, -H * 0.5, H * 0.36, col, ink, H * 0.02);
+  const flap = Math.sin(s.time * (s.talking ? 14 : 3)) * 0.4;
+  for (const sx of [-1, 1]) { ctx.save(); ctx.translate(sx * H * 0.3, -H * 0.5); ctx.rotate(sx * (0.4 + flap)); ctx.fillStyle = shade(col, -0.15); ctx.beginPath(); ctx.ellipse(sx * H * 0.06, 0, H * 0.14, H * 0.08, 0, 0, 7); ctx.fill(); ctx.strokeStyle = ink; ctx.lineWidth = H * 0.015; ctx.stroke(); ctx.restore(); }
+  const e = s.expr; const open = Math.max(0.08, e.eyeOpen * (1 - s.blink));
+  for (const sx of [-1, 1]) { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(sx * H * 0.12, -H * 0.62, H * 0.07, H * 0.08 * open, 0, 0, 7); ctx.fill(); ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(sx * H * 0.12, -H * 0.61, H * 0.035 * Math.min(1, open + 0.2), 0, 7); ctx.fill(); }
+  const m = s.mouth; ctx.fillStyle = '#f39a1e'; ctx.strokeStyle = ink; ctx.lineWidth = H * 0.012;
+  ctx.beginPath(); ctx.moveTo(-H * 0.07, -H * 0.5); ctx.lineTo(H * 0.07, -H * 0.5); ctx.lineTo(0, -H * (0.42 - m * 0.04)); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-H * 0.06, -H * (0.5 - m * 0.05)); ctx.lineTo(H * 0.06, -H * (0.5 - m * 0.05)); ctx.lineTo(0, -H * (0.38 - m * 0.06)); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
 // ------------------------------------------------------------ custom art ----
 
 export function drawCustom(ctx: Ctx, c: Character, s: DrawState, imgs: { base?: ImageLike; talk?: ImageLike }) {
@@ -554,13 +621,33 @@ export function drawCharacter(ctx: Ctx, c: Character, s: DrawState, custom?: { b
   // ground contact shadow
   const H = charHeight(c);
   ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.beginPath(); ctx.ellipse(0, -s.bob + 2, H * 0.16, H * 0.025, 0, 0, 7); ctx.fill();
+  if ((c.group ?? 1) > 1) { drawGroup(ctx, c, s, custom); ctx.restore(); return; }
+  drawOne(ctx, c, s, custom);
+  ctx.restore();
+}
+
+/** several members of a group, each with its own timing, speaking together */
+function drawGroup(ctx: Ctx, c: Character, s: DrawState, custom?: { base?: ImageLike; talk?: ImageLike }) {
+  const n = c.group ?? 1; const H = charHeight(c); const gap = H * 0.62;
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => Math.abs(b - (n - 1) / 2) - Math.abs(a - (n - 1) / 2));
+  for (const i of order) {
+    const off = (i - (n - 1) / 2) * gap; const k = 0.88 + ((i * 37) % 5) * 0.04; const ph = i * 1.7;
+    ctx.save(); ctx.translate(off, -Math.abs(Math.sin(s.time * 3 + ph)) * H * 0.03 * (s.talking ? 1 : 0.3)); ctx.scale(k * (i % 2 ? -1 : 1), k);
+    drawOne(ctx, c, { ...s, time: s.time + ph, blink: blinkAtLocal(s.time + ph * 3.1), mouth: s.mouth * (0.75 + 0.25 * Math.sin(s.time * 11 + ph)) }, custom);
+    ctx.restore();
+  }
+}
+const blinkAtLocal = (t: number) => { const p = (t % 3.7) / 3.7; return p > 0.96 ? 1 : 0; };
+
+function drawOne(ctx: Ctx, c: Character, s: DrawState, custom?: { base?: ImageLike; talk?: ImageLike }) {
   if (c.custom && custom?.base) drawCustom(ctx, c, s, custom);
+  else if (c.role === 'monkey' || c.role === 'rabbit' || c.role === 'bear') drawCritter(ctx, c, s);
+  else if (c.role === 'bird') drawBird(ctx, c, s);
   else if (c.role === 'cat') drawCat(ctx, c, s);
   else if (c.role === 'dog') drawCat(ctx, c, s, true);
   else if (c.style === 'bean') drawBean(ctx, c, s);
   else if (c.style === 'stick') drawStick(ctx, c, s);
   else drawToon(ctx, c, s);
-  ctx.restore();
 }
 
 /** whether a character has a visible body on stage */

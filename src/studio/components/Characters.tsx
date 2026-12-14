@@ -81,6 +81,7 @@ function CharacterEditor({ project, c, onBack, onChange, onProject }: { project:
             <label className="f">نقش
               <select className="input" value={c.role} onChange={(e) => save({ role: e.target.value as Role })}>{Object.entries(ROLE_FA).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label className="f">سن<input className="input" type="number" value={c.age} onChange={(e) => save({ age: +e.target.value })} /></label>
+            <label className="f">تعداد اعضا (گروه، مثل «میمون‌ها»)<input className="input" type="number" min={1} max={8} value={c.group ?? 1} onChange={(e) => save({ group: Math.max(1, Math.min(8, +e.target.value || 1)) })} /></label>
             <label className="f" style={{ gridColumn: '1 / -1' }}>شخصیت و توضیح
               <div className="row"><input className="input" style={{ flex: 1 }} defaultValue={c.personality} id="pers" />
                 <button className="btn" onClick={() => { const v = (document.getElementById('pers') as HTMLInputElement).value; void run('re', async () => onChange(await api.redesignCharacter(project.id, c.id, v, 0)), 'دوباره تحلیل و طراحی شد'); }}>تحلیل دوباره</button></div></label>

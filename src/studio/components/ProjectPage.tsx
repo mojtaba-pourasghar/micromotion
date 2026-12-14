@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import type { AssetKind, CharacterStyle, Project } from '../../core/types';
+import React, { useCallback, useEffect, useState } from 'react';
+import type { AssetKind, CharacterStyle, ClipAnalysis, Project, SubtitleStyle } from '../../core/types';
+import { subtitleOf } from '../../core/overlays';
+import { JobsPanel, ReferenceList, ReferenceView, RepoCard } from './References';
 import { STYLE_LABELS } from '../../core/formats';
 import { slugify } from '../../core/util';
 import { api, type ProjectFull } from '../api';
@@ -10,6 +12,10 @@ import { Drop, Seg, fa, useAction } from './ui';
 
 export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; tab?: string; onChanged: () => void }) {
   const [p, setP] = useState<ProjectFull | null>(null);
+  const [refs, setRefs] = useState<ClipAnalysis[]>([]);
+  const [openRef, setOpenRef] = useState<string | null>(null);
+  const loadRefs = useCallback(() => { void api.references(id).then(setRefs).catch(() => {}); void api.project(id).then(setP).catch(() => {}); }, [id]);
+  useEffect(() => { void api.references(id).then(setRefs).catch(() => setRefs([])); }, [id]);
   const { busy, run } = useAction();
   useEffect(() => { api.project(id).then(setP).catch(() => setP(null)); }, [id]);
   if (!p) return <div className="page">…</div>;
@@ -18,7 +24,8 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
   const reload = async () => setP(await api.project(id));
   const newEp = () => run('ep', async () => { const e = await api.createEpisode(p.id, { title: `قسمت ${p.episodes.length + 1}` }); go({ page: 'episode', id: p.id, eid: e.id }); });
 
-  const tabs: [string, string][] = [['episodes', 'قسمت‌ها'], ['characters', `شخصیت‌ها (${fa(p.characters.length)})`], ['brand', 'برند و ساختار'], ['assets', 'فایل‌ها و محیط‌ها']];
+  const tabs: [string, string][] = [['episodes', 'قسمت‌ها'], ['characters', `شخصیت‌ها (${fa(p.characters.length)})`], ['brand', 'برند و ساختار'], ['references', `کلیپ‌های مرجع و ریپو${refs.length ? ` (${fa(refs.length)})` : ''}`], ['assets', 'فایل‌ها و محیط‌ها']];
+  const newEpFrom = (script: string) => run('ep', async () => { const e = await api.createEpisode(p.id, { title: `قسمت ${p.episodes.length + 1}`, script }); go({ page: 'episode', id: p.id, eid: e.id }); });
   return (
     <div className="page">
       <div className="head">
@@ -65,6 +72,25 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
           <div className="card col"><b>ساختار کلیپ‌ها</b>
             <StructureEditor kind={p.kind} value={p.structure} onChange={(structure) => setProject({ ...p, structure })} />
             <div><button className="btn primary" disabled={!!busy} onClick={() => saveProject({ structure: p.structure })}>ذخیره ساختار</button></div></div>
+          <SubtitleEditor project={p} onSaved={setProject} />
+        </div>
+      )}
+
+      {tab === 'references' && (
+        <div className="col" style={{ gap: 16 }}>
+          <JobsPanel pid={p.id} onDone={loadRefs} />
+          {openRef ? <ReferenceView project={p} rid={openRef} onBack={() => { setOpenRef(null); loadRefs(); }} onProject={() => void reload()} onNewEpisode={newEpFrom} /> : <>
+            <div className="card col">
+              <h3>کلیپ‌های مرجع</h3>
+              <div className="small muted">هر کلیپی که بدی با کد تحلیل می‌شه و سبکش (ریتم کات، زاویه و حرکت دوربین، ترنزیشن، رنگ، زیرنویس، بلندی صدا) روی قسمت‌های جدید اعمال می‌شه. شخصیت‌ها و پس‌زمینه‌هاش رو هم می‌تونی برداری.</div>
+              {p.style && <div className="small">سبک فعال پروژه: <b>{p.style.label}</b> · میانگین نما {fa(p.style.avgShot.toFixed(1))} ثانیه</div>}
+              <ReferenceList project={p} refs={refs.filter((r) => !r.episodeId)} onOpen={setOpenRef} onChanged={loadRefs} />
+            </div>
+            {refs.some((r) => r.episodeId) && <div className="card col"><h3>کلیپ‌های مرجعِ قسمت‌ها</h3>
+              <ReferenceList project={p} refs={refs.filter((r) => r.episodeId)} onOpen={setOpenRef} onChanged={loadRefs} /></div>}
+            <RepoCard project={p} onChanged={loadRefs} />
+            {p.repo && <div><button className="btn sm danger" onClick={() => confirm('اتصال ریپو قطع بشه؟ (فایل‌های واردشده می‌مونن)') && run('un', async () => { await api.unlinkRepo(p.id); await reload(); })}>قطع اتصال ریپو</button></div>}
+          </>}
         </div>
       )}
 
@@ -129,3 +155,36 @@ function Assets({ p, reload }: { p: ProjectFull; reload: () => Promise<void> }) 
     </div>
   );
 }
+
+const SUB_FA: [SubtitleStyle['style'], string][] = [['box', 'جعبه با برچسب نام'], ['shadow', 'متن با سایه'], ['karaoke', 'کلمه‌به‌کلمه']];
+export function SubtitleEditor({ project, onSaved }: { project: Project; onSaved: (p: Project) => void }) {
+  const [s, setS] = useState<SubtitleStyle>(subtitleOf(project));
+  const { busy, run } = useAction();
+  const set = (patch: Partial<SubtitleStyle>) => setS({ ...s, ...patch });
+  return (
+    <div className="card col"><b>زیرنویس</b>
+      {s.detected && <div className="small muted">از روی کلیپ مرجع تشخیص داده شده؛ می‌تونی عوضش کنی.</div>}
+      <Seg value={s.style} onChange={(style) => set({ style })} options={SUB_FA} />
+      <div className="grid g3">
+        <label className="row small"><input type="checkbox" checked={s.burn} onChange={(e) => set({ burn: e.target.checked })} /> روی تصویر بسوزه (اگه نه، فقط فایل SRT/VTT و ترک زیرنویس)</label>
+        <label className="row small"><input type="checkbox" checked={s.chip} onChange={(e) => set({ chip: e.target.checked })} /> برچسب نام گوینده</label>
+        <label className="f small">اندازه ({fa(Math.round(s.size * 100))}٪)<input type="range" min={0.6} max={1.6} step={0.05} value={s.size} onChange={(e) => set({ size: +e.target.value })} /></label>
+        <label className="f small">ارتفاع ({s.y ? fa(Math.round(s.y * 100)) + '٪' : 'خودکار'})<input type="range" min={0} max={0.95} step={0.01} value={s.y} onChange={(e) => set({ y: +e.target.value < 0.5 ? 0 : +e.target.value })} /></label>
+        <label className="f small">رنگ جعبه<input type="color" value={s.boxColor} onChange={(e) => set({ boxColor: e.target.value })} /></label>
+        <label className="f small">شفافیت جعبه ({fa(Math.round(s.boxAlpha * 100))}٪)<input type="range" min={0} max={1} step={0.02} value={s.boxAlpha} onChange={(e) => set({ boxAlpha: +e.target.value })} /></label>
+        <label className="f small">رنگ متن<input type="color" value={s.textColor} onChange={(e) => set({ textColor: e.target.value })} /></label>
+        <label className="f small">رنگ برچسب (خالی = رنگ شخصیت)<div className="row"><input type="color" value={s.chipColor ?? project.palette.accent} onChange={(e) => set({ chipColor: e.target.value })} />{s.chipColor && <button className="btn sm ghost" onClick={() => set({ chipColor: undefined })}>رنگ شخصیت</button>}</div></label>
+      </div>
+      <div className="row">
+        <div style={{ background: '#6a8f5a', padding: '28px 20px 14px', borderRadius: 10, flex: 1, display: 'flex', justifyContent: 'center' }}>
+          <div style={{ position: 'relative', background: s.style === 'box' ? hexA(s.boxColor, s.boxAlpha) : 'transparent', color: s.textColor, padding: '10px 22px', borderRadius: 14, fontSize: 18 * s.size, textShadow: s.style !== 'box' ? '0 2px 4px #000' : undefined }}>
+            {s.chip && <span style={{ position: 'absolute', top: -14, right: 16, background: s.chipColor ?? project.palette.accent, color: '#fff', borderRadius: 999, padding: '1px 12px', fontSize: 13 }}>زاگو</span>}
+            این یک نمونه زیرنویس است
+          </div>
+        </div>
+      </div>
+      <div><button className="btn primary" disabled={!!busy} onClick={() => run('sub', async () => { const np = await api.setSubtitle(project.id, { ...s, detected: false }); onSaved(np); setS(subtitleOf(np)); }, 'زیرنویس ذخیره شد')}>ذخیره زیرنویس</button></div>
+    </div>
+  );
+}
+const hexA = (h: string, a: number) => h + Math.round(a * 255).toString(16).padStart(2, '0');

@@ -1,5 +1,5 @@
 // Thin typed client for the MicroMotion server API.
-import type { Asset, AssetKind, Character, Episode, FormatId, Project, Timeline } from '../core/types';
+import type { Asset, AssetKind, Character, ClipAnalysis, ClipShot, Episode, Expression, FormatId, Project, SubtitleStyle, Timeline } from '../core/types';
 import type { PublishPack } from '../core/publish';
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
@@ -10,8 +10,8 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   return data as T;
 }
 
-export interface Job { id: string; kind: string; progress: number; message: string; status: 'running' | 'done' | 'error'; result?: unknown; error?: string }
-export interface MaskedSettings { gemini: { index: number; fingerprint: string; exhausted: boolean }[]; cloudflare: { index: number; accountId: string; fingerprint: string; exhausted: boolean }[]; geminiTtsModel: string; cloudflareModel: string }
+export interface Job { id: string; kind: string; projectId?: string; episodeId?: string; ref?: string; progress: number; message: string; status: 'running' | 'done' | 'error'; result?: unknown; error?: string }
+export interface MaskedSettings { github: string | null; gemini: { index: number; fingerprint: string; exhausted: boolean }[]; cloudflare: { index: number; accountId: string; fingerprint: string; exhausted: boolean }[]; geminiTtsModel: string; cloudflareModel: string }
 export interface Analysis {
   created: { id: string; name: string; role: string; voice: string }[];
   cast: { id: string; name: string; role: string; age: number; voice: string; custom: boolean }[];
@@ -53,6 +53,21 @@ export const api = {
   exports: (p: string, e: string) => req<{ name: string; size: number }[]>('GET', `${E(p, e)}/exports`),
   exportUrl: (p: string, e: string, f: string, download = false) => `/api${E(p, e)}/exports/${encodeURIComponent(f)}${download ? '?download=1' : `?v=${Date.now()}`}`,
   job: (id: string) => req<Job>('GET', `/jobs/${id}`),
+  projectJobs: (p: string) => req<Job[]>('GET', `${P(p)}/jobs`),
+  references: (p: string) => req<ClipAnalysis[]>('GET', `${P(p)}/references`),
+  reference: (p: string, r: string) => req<ClipAnalysis>('GET', `${P(p)}/references/${r}`),
+  deleteReference: (p: string, r: string) => req('DELETE', `${P(p)}/references/${r}`),
+  reanalyze: (p: string, r: string) => req<Job>('POST', `${P(p)}/references/${r}/reanalyze`),
+  refFile: (p: string, r: string, f: string) => `/api${P(p)}/references/${r}/files/${encodeURIComponent(f)}`,
+  correctShot: (p: string, r: string, i: number, b: Partial<Pick<ClipShot, 'scale' | 'move' | 'transitionIn'>>) => req<ClipAnalysis>('PUT', `${P(p)}/references/${r}/shots/${i}`, b),
+  usePlate: (p: string, r: string, id: string, location: string) => req<Asset>('POST', `${P(p)}/references/${r}/plates/${id}/use`, { location }),
+  useFigure: (p: string, r: string, id: string, b: { characterId?: string; name?: string; description?: string; expression?: Expression; talking?: boolean; mode: 'art' | 'colors' }) => req<Character>('POST', `${P(p)}/references/${r}/figures/${id}/use`, b),
+  crop: (p: string, r: string, shot: number, box: [number, number, number, number]) => req<ClipAnalysis['candidates'][number]>('POST', `${P(p)}/references/${r}/crop`, { shot, box }),
+  skeleton: (p: string, r: string, title?: string) => req<{ script: string }>('GET', `${P(p)}/references/${r}/skeleton${title ? `?title=${encodeURIComponent(title)}` : ''}`),
+  applyRef: (p: string, r: string, b: { palette?: boolean; subtitle?: boolean }) => req<Project>('POST', `${P(p)}/references/${r}/apply`, b),
+  setSubtitle: (p: string, b: Partial<SubtitleStyle>) => req<Project>('PUT', `${P(p)}/subtitle`, b),
+  importRepo: (p: string, b: { url?: string; ref?: string; path?: string }) => req<Job>('POST', `${P(p)}/repo`, b),
+  unlinkRepo: (p: string) => req<Project>('DELETE', `${P(p)}/repo`),
 };
 
 export async function waitJob(job: Job, onUpdate: (j: Job) => void): Promise<Job> {
@@ -67,4 +82,18 @@ export async function waitJob(job: Job, onUpdate: (j: Job) => void): Promise<Job
 
 export function fileToBase64(f: File): Promise<string> {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(f); });
+}
+
+/** streaming upload of a big file (video) with progress */
+export function uploadReference(p: string, file: File, onProgress: (f: number) => void, episodeId?: string): Promise<{ reference: ClipAnalysis; job: Job }> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
+    const q = new URLSearchParams({ name: file.name.replace(/\.[^.]+$/, ''), ext, ...(episodeId ? { episode: episodeId } : {}) });
+    x.open('POST', `/api/projects/${encodeURIComponent(p)}/references/upload?${q}`);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    x.onload = () => { try { const d = JSON.parse(x.responseText); if (x.status >= 400) reject(new Error(d.error)); else resolve(d); } catch (e) { reject(e); } };
+    x.onerror = () => reject(new Error('آپلود ناموفق بود'));
+    x.send(file);
+  });
 }

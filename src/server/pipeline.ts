@@ -15,6 +15,7 @@ import { createRenderContext, renderFrame, requiredImages, type RenderEnv } from
 import { mixTimeline, encodeWav, decodeWavMono } from '../core/audio/mix';
 import { amplitudeEnvelope, SR } from '../core/audio/dsp';
 import { buildPublishPack, renderCover, type CoverKind } from '../core/publish';
+import { cuesOf, toSrt, toVtt } from '../core/subtitles';
 import type { ImageLike } from '../core/characters/draw';
 import { slugify } from '../core/util';
 import { addAsset, assetPath, exportsDir, getEpisode, getProject, getSettings, saveEpisode, saveProject } from './store';
@@ -110,7 +111,7 @@ export async function generateBackgrounds(pid: string, eid: string, onProgress: 
 
 // ---------------------------------------------------------------- timeline ----
 export function buildTimeline(project: Project, ep: Episode): Timeline {
-  return direct(project, ep, { voices: ep.voices });
+  return direct(project, ep, { voices: ep.voices, style: ep.style ?? project.style });
 }
 
 export function mixEpisode(project: Project, tl: Timeline) {
@@ -127,7 +128,7 @@ export function mixEpisode(project: Project, tl: Timeline) {
     const s = { L: m, R: m, length: m.length, duration: m.length / SR } as never;
     return s;
   };
-  return mixTimeline(tl, { voice, userAudio });
+  return mixTimeline(tl, { voice, userAudio, targetLufs: project.style?.targetLufs ?? -14 });
 }
 
 // ------------------------------------------------------------------ export ----
@@ -157,8 +158,13 @@ export async function exportEpisode(pid: string, eid: string, formats: FormatId[
     const rc = createRenderContext(project, tl, fmt, env);
     const canvas = createCanvas(fmt.width, fmt.height); const ctx = canvas.getContext('2d') as unknown as CanvasRenderingContext2D;
     const file = `${fid}.mp4`;
+    // subtitle files for every platform (YouTube accepts the .srt as captions)
+    const cues = cuesOf(project, tl, dur);
+    fs.writeFileSync(path.join(out, `${fid}.srt`), toSrt(cues)); fs.writeFileSync(path.join(out, `${fid}.vtt`), toVtt(cues));
+    files.push({ name: `${fid}.srt`, kind: 'subtitle', format: fid }, { name: `${fid}.vtt`, kind: 'subtitle', format: fid });
+    const soft = !rc.subtitles && cues.length > 0;
     const args = ['-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${fmt.width}x${fmt.height}`, '-r', String(fmt.fps), '-i', 'pipe:0',
-      '-i', wavPath, '-t', dur.toFixed(3), '-map', '0:v', '-map', '1:a',
+      '-i', wavPath, ...(soft ? ['-i', path.join(out, `${fid}.srt`)] : []), '-t', dur.toFixed(3), '-map', '0:v', '-map', '1:a', ...(soft ? ['-map', '2:s', '-c:s', 'mov_text', '-metadata:s:s:0', 'language=per'] : []),
       '-c:v', 'libx264', '-preset', process.env.MM_PRESET ?? 'medium', '-crf', '19', '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-r', String(fmt.fps),
       '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', path.join(out, file)];
     const ff = spawn(FFMPEG, args, { stdio: ['pipe', 'ignore', 'pipe'] });

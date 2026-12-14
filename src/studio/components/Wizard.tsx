@@ -2,8 +2,9 @@ import React, { useMemo, useState } from 'react';
 import type { CharacterStyle, Palette, Project, ProjectKind, ProjectStructure } from '../../core/types';
 import { PALETTES, STYLE_LABELS, defaultStructure } from '../../core/formats';
 import { mix, shade } from '../../core/util';
-import { api } from '../api';
-import { Drop, PaletteBar, Seg, useAction, type Picked } from './ui';
+import { api, uploadReference } from '../api';
+import { go } from '../App';
+import { Drop, PaletteBar, Progress, Seg, fa, fmtSize, useAction, type Picked } from './ui';
 
 /** pure-code palette extraction from a logo (colour quantisation, no AI) */
 export async function paletteFromImage(dataUrl: string): Promise<Palette | null> {
@@ -87,6 +88,9 @@ export function Wizard({ onCreated }: { onCreated: (p: Project) => void }) {
   const [style, setStyle] = useState<CharacterStyle>('toon');
   const [structure, setStructure] = useState<ProjectStructure | null>(null);
   const [sample, setSample] = useState(true);
+  const [clips, setClips] = useState<File[]>([]);
+  const [repo, setRepo] = useState({ url: '', ref: '', path: '' });
+  const [prog, setProg] = useState<{ v: number; label: string } | null>(null);
   const { busy, run } = useAction();
   const st = useMemo(() => structure ?? defaultStructure(kind, name || 'سری من'), [structure, kind, name]);
 
@@ -98,10 +102,21 @@ export function Wizard({ onCreated }: { onCreated: (p: Project) => void }) {
   const create = () => run('create', async () => {
     const p = await api.createProject({ name: name.trim(), kind, description, palette, structure: st, characterStyle: style, logoText: logoText || name, sample });
     if (logo) await api.upload(p.id, { kind: 'logo', name: 'logo', mime: logo.mime, data: logo.data });
+    for (const [i, f] of clips.entries()) {
+      try { await uploadReference(p.id, f, (v) => setProg({ v, label: `آپلود کلیپ ${fa(i + 1)} از ${fa(clips.length)}: ${f.name}` })); }
+      catch (e) { alert(`آپلود ${f.name} ناموفق بود: ${(e as Error).message}`); }
+    }
+    if (repo.url.trim()) {
+      setProg({ v: 1, label: 'شروع خواندن ریپو…' });
+      await api.importRepo(p.id, { url: repo.url.trim(), ref: repo.ref.trim() || undefined, path: repo.path.trim() || undefined }).catch((e: Error) => alert(`ریپو: ${e.message}`));
+    }
+    setProg(null);
     onCreated(p);
+    if (clips.length || repo.url.trim()) go({ page: 'project', id: p.id, tab: 'references' });
   }, 'پروژه ساخته شد');
 
-  const steps = ['نام و نوع', 'پالت و لوگو', 'ساختار و سبک'];
+  const steps = ['نام و نوع', 'پالت و لوگو', 'کلیپ‌های مرجع و ریپو', 'ساختار و سبک'];
+  const last = steps.length - 1;
   return (
     <div className="page" style={{ maxWidth: 980 }}>
       <div className="head"><h1>پروژه جدید</h1></div>
@@ -138,6 +153,23 @@ export function Wizard({ onCreated }: { onCreated: (p: Project) => void }) {
         )}
         {step === 2 && (
           <div className="col" style={{ gap: 18 }}>
+            <div className="col"><b>کلیپ‌های مرجع (اختیاری)</b>
+              <span className="small muted">اگه کلیپی داری که می‌خوای قسمت‌های جدید شبیهش باشن، اینجا بده. بعد از ساخت پروژه با کد تحلیل می‌شه: ریتم کات‌ها، اندازه و حرکت دوربین، ترنزیشن‌ها، رنگ، سبک زیرنویس، موسیقی و گوینده‌ها؛ و شخصیت‌ها و پس‌زمینه‌هاش برای استفاده جدا می‌شن.</span>
+              <Drop accept="video/*" multiple onFiles={(f) => setClips([...clips, ...f.map((x) => x.file)])}>کلیپ‌ها رو اینجا بنداز (mp4, mov, webm)</Drop>
+              {clips.map((f, i) => <div key={i} className="item small"><span className="mono">{f.name}</span><span className="muted">{fmtSize(f.size)}</span><div className="spacer" /><button className="btn sm ghost" onClick={() => setClips(clips.filter((_, j) => j !== i))}>حذف</button></div>)}
+            </div>
+            <div className="col"><b>ریپوی فایل‌ها (اختیاری)</b>
+              <span className="small muted">اگه تصویر شخصیت‌ها، محیط‌ها، لوگو، سناریوها یا کلیپ‌هات تو یک ریپوی گیت هستن، آدرسش رو بده تا خونده و وارد پروژه بشن. برای ریپوی خصوصی GitHub توکن رو در تنظیمات بذار.</span>
+              <div className="grid" style={{ gridTemplateColumns: '2fr 1fr 1fr' }}>
+                <input className="input mono" placeholder="https://github.com/owner/repo" value={repo.url} onChange={(e) => setRepo({ ...repo, url: e.target.value })} />
+                <input className="input mono" placeholder="شاخه (اختیاری)" value={repo.ref} onChange={(e) => setRepo({ ...repo, ref: e.target.value })} />
+                <input className="input mono" placeholder="زیرپوشه (اختیاری)" value={repo.path} onChange={(e) => setRepo({ ...repo, path: e.target.value })} />
+              </div>
+            </div>
+          </div>
+        )}
+        {step === 3 && (
+          <div className="col" style={{ gap: 18 }}>
             {kind === 'story' && (
               <div className="col"><b>سبک طراحی شخصیت‌ها</b>
                 <Seg value={style} onChange={setStyle} options={Object.entries(STYLE_LABELS) as [CharacterStyle, string][]} />
@@ -148,11 +180,12 @@ export function Wizard({ onCreated }: { onCreated: (p: Project) => void }) {
             <label className="row small"><input type="checkbox" checked={sample} onChange={(e) => setSample(e.target.checked)} /> یک قسمت نمونه با سناریوی آماده هم بساز</label>
           </div>
         )}
+        {prog && <div style={{ marginTop: 14 }}><Progress value={prog.v} label={prog.label} /></div>}
       </div>
       <div className="row" style={{ marginTop: 16 }}>
         {step > 0 && <button className="btn" onClick={() => setStep(step - 1)}>قبلی</button>}
         <div className="spacer" />
-        {step < 2
+        {step < last
           ? <button className="btn primary" disabled={!name.trim()} onClick={() => setStep(step + 1)}>بعدی</button>
           : <button className="btn primary" disabled={!!busy} onClick={create}>{busy ? 'در حال ساخت…' : 'ساخت پروژه'}</button>}
       </div>

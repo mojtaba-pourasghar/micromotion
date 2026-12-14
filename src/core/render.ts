@@ -1,6 +1,6 @@
 // Frame compositor. Pure function of (timeline, time, format) → pixels, used
 // identically by the Studio preview (browser canvas) and the exporter (Node).
-import type { Character, CharKey, Expression, FormatSpec, Pose, Project, Timeline, TLLine, TLScene, TLShot } from './types';
+import type { Character, CharKey, Expression, FormatSpec, Pose, Project, SubtitleStyle, Timeline, TLLine, TLScene, TLShot } from './types';
 import { FORMATS } from './formats';
 import { POSES, EXPRESSIONS, blendPose, animatePose, blinkAt } from './characters/rig';
 import { drawCharacter, charHeight, headAnchor, hasBody, type ImageLike } from './characters/draw';
@@ -8,7 +8,7 @@ import { paintBackground, paintImageBackground, EXT, GROUND_Y } from './scenes/b
 import { analyzeLocation } from './scenes/locations';
 import { frameShot, applyMove, breathe, transitionAt, type Subject, type View } from './camera';
 import { drawWeather, lightningTimes, vignette, flashbackGrade, timeTint, grain } from './fx';
-import { drawLogo, drawSubtitle, drawStoryOverlay, type OverlayEnv } from './overlays';
+import { drawLogo, drawSubtitle, drawStoryOverlay, subtitleOf, type OverlayEnv } from './overlays';
 import { drawExplainerPanel } from './explainer';
 import { clamp, ease, hash01, lerp, rgba, shade, toFaDigits, noise1 } from './util';
 
@@ -34,6 +34,9 @@ export interface RenderContext {
   quality: number; // 1 = full, <1 for fast preview
   /** output pixel scale (preview canvases smaller than the format) */
   scale: number;
+  sub: SubtitleStyle;
+  /** draw subtitles into the picture */
+  subtitles: boolean;
 }
 
 const BG_SCALE = 0.5;
@@ -42,7 +45,7 @@ export function createRenderContext(project: Project, tl: Timeline, fmt: FormatS
   const f = typeof fmt === 'string' ? FORMATS[fmt] : fmt;
   const rc: RenderContext = {
     project, tl, fmt: f, env, bgCache: new Map(), grainTile: null, chars: new Map(project.characters.map((c) => [c.id, c])),
-    lightning: new Map(), quality, scale: 1,
+    lightning: new Map(), quality, scale: 1, sub: subtitleOf(project), subtitles: subtitleOf(project).burn,
   };
   for (const s of tl.scenes) rc.lightning.set(s, s.weather === 'storm' ? lightningTimes(s.seed, s.start, s.end) : []);
   // grain tile
@@ -161,7 +164,7 @@ export function renderFrame(rc: RenderContext, ctx: Ctx, t: number) {
   const logo = project.logoAssetId ? rc.env.images.get(project.logoAssetId) ?? null : null;
   const oenv: OverlayEnv = {
     ctx, W, H, u, fmt, pal: project.palette, project, logo,
-    subtitleStyle: project.kind === 'explainer' ? 'karaoke' : project.characterStyle === 'stick' ? 'shadow' : 'box',
+    subtitleStyle: rc.sub.style, sub: rc.sub,
     customArt: (c) => customFor(rc, c, false),
   };
   const line = activeLine(tl, t);
@@ -172,7 +175,7 @@ export function renderFrame(rc: RenderContext, ctx: Ctx, t: number) {
     const safeTop = H * fmt.safe.top * 0.75, safeBottom = H * fmt.safe.bottom;
     const outro = drawExplainerPanel({ ctx, W, H, u, pal: project.palette, project, image: (ref) => imageByRef(rc, ref), logo, safeTop, safeBottom }, tl.overlays, t);
     applyTransition(rc, ctx, t, W, H);
-    if (line && !outro) drawSubtitle(oenv, line, t, project.palette.accent);
+    if (line && !outro && rc.subtitles) drawSubtitle(oenv, line, t, project.palette.accent);
     for (const o of tl.overlays) if (o.panel === undefined && t >= o.start && t <= o.end) drawStoryOverlay(oenv, o, t, { title: tl.title, ep: tl.episodeNumber });
     ctx.restore(); return;
   }
@@ -236,7 +239,7 @@ export function renderFrame(rc: RenderContext, ctx: Ctx, t: number) {
     if (o.directive.type === 'highlight') hl = highlightPos(rc, o.directive.label, t, view, W, H);
     drawStoryOverlay(oenv, o, t, { highlight: hl, dayLabel, title: tl.title, ep: tl.episodeNumber });
   }
-  if (line && !hasOutro) {
+  if (line && !hasOutro && rc.subtitles) {
     const sp = line.speakerId ? rc.chars.get(line.speakerId) : undefined;
     drawSubtitle(oenv, line, t, sp?.color ?? '#d9a11a');
   }

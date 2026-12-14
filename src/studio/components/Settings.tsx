@@ -7,6 +7,7 @@ export function Settings() {
   const [gk, setGk] = useState('');
   const [acc, setAcc] = useState('');
   const [tok, setTok] = useState('');
+  const [gh, setGh] = useState('');
   const { busy, run } = useAction();
   useEffect(() => { api.settings().then(setS).catch(() => {}); }, []);
   const upd = (b: Record<string, unknown>, ok?: string) => run('s', async () => setS(await api.updateSettings(b)), ok);
@@ -59,6 +60,15 @@ export function Settings() {
         <label className="f" style={{ marginTop: 12 }}>مدل تصویر
           <input className="input mono" defaultValue={s.cloudflareModel} onBlur={(e) => e.target.value !== s.cloudflareModel && upd({ cloudflareModel: e.target.value })} /></label>
         <div className="small dim" style={{ marginTop: 6 }}>اگه توکنی نباشه یا سهمیه همه تموم بشه، پس‌زمینه‌ها خودکار با کد نقاشی می‌شن.</div>
+      </div>
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="row" style={{ marginBottom: 10 }}><h2>GitHub — خواندن ریپوهای خصوصی</h2><div className="spacer" />{s.github ? <span className="chip ok mono">{s.github}</span> : <span className="chip">ندارد</span>}</div>
+        <div className="small muted" style={{ marginBottom: 10 }}>فقط برای ریپوی خصوصی لازمه (توکن fine-grained با دسترسی فقط-خواندنی Contents). ریپوی عمومی بدون توکن هم خونده می‌شه. این هوش مصنوعی نیست؛ فقط فایل‌ها رو دانلود می‌کنه.</div>
+        <div className="row">
+          <input className="input mono" style={{ flex: 1 }} placeholder="github_pat_…" value={gh} onChange={(e) => setGh(e.target.value)} />
+          <button className="btn primary" disabled={!gh.trim() || !!busy} onClick={() => { void upd({ githubToken: gh.trim() }, 'توکن ذخیره شد'); setGh(''); }}>ذخیره</button>
+          {s.github && <button className="btn danger" onClick={() => upd({ githubToken: '' }, 'توکن حذف شد')}>حذف</button>}
+        </div>
       </div>
       <button className="btn" onClick={() => upd({ resetQuota: true }, 'وضعیت سهمیه‌ها پاک شد')}>بازنشانی وضعیت سهمیه‌ها</button>
     </div>

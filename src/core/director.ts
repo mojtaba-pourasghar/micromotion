@@ -3,7 +3,7 @@
 // rule-based and deterministic (same script → same film).
 import type {
   CameraMove, Character, CharKey, Directive, Episode, Expression, ParsedScript, Pose, Project, ShotType,
-  Timeline, TLAudioCue, TLLine, TLOverlay, TLScene, TLShot, TransitionKind, Weather, MusicMood,
+  Timeline, TLAudioCue, TLLine, TLOverlay, TLScene, TLShot, TransitionKind, Weather, MusicMood, StyleProfile,
 } from './types';
 import { parseScript, lineKey } from './script/parse';
 import { poseFor } from './script/emotion';
@@ -11,6 +11,7 @@ import { findCharacter } from './script/casting';
 import { analyzeLocation, defaultWeather } from './scenes/locations';
 import { hasBody } from './characters/draw';
 import { hashString, slugify, toFaDigits } from './util';
+import { pickWeighted } from './style';
 import { stripRich as stripRichSafe } from './text';
 
 export const GAP = 0.22;
@@ -61,6 +62,7 @@ interface Ctx {
   hudOpen: TLOverlay | null;
   panel: number;
   lastMood: MusicMood | null;
+  style?: StyleProfile;
 }
 
 function key(ctx: Ctx, id: string, k: CharKey) {
@@ -81,12 +83,15 @@ function addShot(ctx: Ctx, s: Omit<TLShot, 'end'>) {
 }
 
 function placeCast(ids: string[], chars: Character[]): TLScene['cast'] {
+  // groups («میمون‌ها») take more room than one character
+  const wts = ids.map((id) => { const c = chars.find((ch) => ch.id === id); return c?.group ? 0.55 * c.group : 1; });
+  const total = wts.reduce((a, b) => a + b, 0);
   const n = ids.length;
-  const spacing = n <= 2 ? 420 : n === 3 ? 380 : Math.max(240, 1500 / n);
+  const unit = n <= 1 ? 0 : Math.min(n <= 2 ? 420 : 380, 1500 / Math.max(1, total - wts[0] / 2 - wts[n - 1] / 2));
+  let acc = 0; const xs = wts.map((w, i) => { const x = acc + (i ? w / 2 : 0); acc = x + w / 2; return x; });
+  const mid = (xs[0] + xs[n - 1]) / 2;
   return ids.map((id, i) => {
-    const x = 960 + (i - (n - 1) / 2) * spacing;
-    const c = chars.find((ch) => ch.id === id)!;
-    void c;
+    const x = 960 + (xs[i] - mid) * unit;
     return { id, x, depth: 0, facing: (x < 960 ? 1 : -1) as 1 | -1 };
   });
 }
@@ -110,11 +115,22 @@ function chooseShot(ctx: Ctx, line: TLLine, speaker: Character | undefined, list
   if (line.emotion === 'scared' || (line.emotion === 'angry' && hot)) return { shot: 'closeup', move: 'shake', targets: [speaker.id] };
   if (hot && (line.emotion === 'surprised' || line.emotion === 'determined')) return { shot: 'closeup', move: 'punch', targets: [speaker.id] };
   const options: ShotType[] = listeners.length ? ['closeup', 'medium', 'ots', 'closeup', 'two', 'medium'] : ['medium', 'closeup', 'medium', 'low'];
-  let shot = options[seed % options.length];
-  if (shot === ctx.lastShot && ctx.repeat >= 1) shot = options[(seed + 1) % options.length];
   const dur = line.end - line.start;
-  const move: CameraMove = dur > 4 ? 'push' : seed % 3 === 0 ? 'drift' : 'static';
+  let shot: ShotType; let move: CameraMove;
+  if (ctx.style) {
+    // learned from reference clips: same shot-size mix and camera habits
+    const allowed: ShotType[] = listeners.length ? ['wide', 'two', 'medium', 'ots', 'closeup', 'xcu', 'low'] : ['wide', 'medium', 'closeup', 'xcu', 'low'];
+    shot = pickWeighted(ctx.style.scaleWeights, allowed, seed, 'medium');
+    if (shot === ctx.lastShot && ctx.repeat >= 1) shot = pickWeighted(ctx.style.scaleWeights, allowed.filter((x) => x !== shot), seed + 7, 'closeup');
+    move = pickWeighted(ctx.style.moveWeights, ['static', 'push', 'pull', 'drift', 'panL', 'panR', 'shake'] as const, seed + 3, 'static');
+    if (move === 'shake' && line.intensity < 0.6) move = 'drift';
+  } else {
+    shot = options[seed % options.length];
+    if (shot === ctx.lastShot && ctx.repeat >= 1) shot = options[(seed + 1) % options.length];
+    move = dur > 4 ? 'push' : seed % 3 === 0 ? 'drift' : 'static';
+  }
   if (shot === 'two') return { shot, move, targets: [speaker.id, listeners[0]] };
+  if (shot === 'wide') return { shot, move, targets: all };
   return { shot, move, targets: [speaker.id], listener: listeners[0] };
 }
 
@@ -137,7 +153,7 @@ function startScene(ctx: Ctx, sc: ParsedScript['scenes'][number], idx: number) {
     timeOfDay: tod,
     weather: sc.weather ?? defaultWeather(info.preset, tod),
     ambience: sc.ambience ?? (explainer ? 'none' : info.ambience),
-    mood: sc.mood ?? (explainer ? 'upbeat' : info.mood),
+    mood: sc.mood ?? ctx.style?.mood ?? (explainer ? 'upbeat' : info.mood),
     flashback: ctx.flashback, explainer,
     cast: explainer ? [] : placeCast(ids, ctx.chars),
   };
@@ -150,7 +166,8 @@ function startScene(ctx: Ctx, sc: ParsedScript['scenes'][number], idx: number) {
   }
   // hide characters not in this scene
   for (const c of ctx.chars) if (!scene.cast.find((p) => p.id === c.id)) key(ctx, c.id, { t: ctx.t, visible: false });
-  const transition: TransitionKind = ctx.pendingTransition ?? (idx === 0 ? 'fade' : explainer ? 'stripes' : ctx.flashback ? 'blur' : scene.mood === 'adventure' || scene.mood === 'upbeat' ? 'whip' : 'dip');
+  const styled = ctx.style && idx > 0 && !ctx.flashback ? pickWeighted(ctx.style.transitionWeights, ['dip', 'fade', 'blur', 'whip', 'zoom', 'cut'] as const, scene.seed, 'dip') : null;
+  const transition: TransitionKind = ctx.pendingTransition ?? (idx === 0 ? 'fade' : styled ?? (explainer ? 'stripes' : ctx.flashback ? 'blur' : scene.mood === 'adventure' || scene.mood === 'upbeat' ? 'whip' : 'dip'));
   ctx.pendingTransition = null;
   if (!explainer) addShot(ctx, { start: ctx.t, shot: 'wide', targets: scene.cast.map((c) => c.id), move: 'push', transition });
   else addShot(ctx, { start: ctx.t, shot: 'wide', targets: [], move: 'static', transition });
@@ -259,12 +276,12 @@ function applyDirective(ctx: Ctx, d: Directive) {
   }
 }
 
-export interface DirectOptions { voices?: Episode['voices'] }
+export interface DirectOptions { voices?: Episode['voices']; style?: StyleProfile }
 
 export function direct(project: Project, episode: Episode, opts: DirectOptions = {}): Timeline {
   const parsed = episode.parsed ?? parseScript(episode.script, project.kind);
   const tl: Timeline = { duration: 0, fps: 30, scenes: [], shots: [], lines: [], overlays: [], charKeys: {}, audio: [], title: parsed.title || episode.title, episodeNumber: parsed.episodeNumber ?? episode.number };
-  const ctx: Ctx = { project, chars: project.characters, t: 0, tl, scene: null, sceneIdx: 0, pendingCam: null, pendingTransition: null, lastShot: null, repeat: 0, lineIdx: 0, flashback: false, hudOpen: null, panel: 0, lastMood: null };
+  const ctx: Ctx = { project, chars: project.characters, t: 0, tl, scene: null, sceneIdx: 0, pendingCam: null, pendingTransition: null, lastShot: null, repeat: 0, lineIdx: 0, flashback: false, hudOpen: null, panel: 0, lastMood: null, style: opts.style ?? episode.style ?? project.style };
   const voices = opts.voices ?? episode.voices ?? {};
   const explainer = project.kind === 'explainer';
 
@@ -310,6 +327,15 @@ export function direct(project: Project, episode: Episode, opts: DirectOptions =
         }
         const choice = chooseShot(ctx, line, sp, listeners, firstLine);
         addShot(ctx, { start: Math.max(ctx.scene.start, start - 0.12), shot: choice.shot, targets: choice.targets, move: choice.move, transition: 'cut', listener: choice.listener });
+        if (ctx.style && dur > ctx.style.avgShot * 1.7) {
+          // the reference cuts faster than this line is long: cover it with extra angles
+          const n = Math.min(4, Math.floor(dur / ctx.style.avgShot));
+          for (let j = 1; j < n; j++) {
+            const at = start + (dur * j) / n;
+            const alt = j % 2 && listeners.length ? { shot: 'closeup' as ShotType, targets: [listeners[(ctx.lineIdx + j) % listeners.length]] } : { shot: (choice.shot === 'closeup' ? 'medium' : 'closeup') as ShotType, targets: sp && onStage.includes(sp.id) ? [sp.id] : choice.targets };
+            addShot(ctx, { start: at, shot: alt.shot, targets: alt.targets, move: pickWeighted(ctx.style.moveWeights, ['static', 'push', 'drift'] as const, hashString(k) + j, 'static'), transition: 'cut' });
+          }
+        }
         if (choice.move === 'punch' || (line.emotion === 'surprised' && line.intensity > 0.7)) cue(ctx, { start: start - 0.05, kind: 'sfx', name: 'hit', gain: 0.45 });
         // reaction shot after strong lines
         if (line.intensity >= 0.75 && listeners.length && ctx.lineIdx % 2 === 0) {

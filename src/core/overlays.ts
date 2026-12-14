@@ -1,6 +1,6 @@
 // Screen-space graphics: logo, subtitles with speaker chips, title/paper cards,
 // day counter, HUD, quiz countdown, SFX words, notes, CTA and brand outro.
-import type { Character, FormatSpec, Palette, Project, TLLine, TLOverlay } from './types';
+import type { Character, FormatSpec, Palette, Project, SubtitleStyle, TLLine, TLOverlay } from './types';
 import { drawRich, font, FONT_DISPLAY, pill, roundRect, measureRich } from './text';
 import { clamp, ease, inOut, prog, rgba, shade, toFaDigits, readableOn, hash01 } from './util';
 import { drawCharacter, type ImageLike } from './characters/draw';
@@ -13,6 +13,8 @@ export interface OverlayEnv {
   ctx: Ctx; W: number; H: number; u: number; fmt: FormatSpec; pal: Palette; project: Project;
   logo?: ImageLike | null;
   subtitleStyle: 'box' | 'shadow' | 'karaoke';
+  /** full subtitle look (position, colours, chip) */
+  sub?: SubtitleStyle;
   customArt: (c: Character, talking: boolean) => { base?: ImageLike; talk?: ImageLike } | undefined;
 }
 
@@ -61,9 +63,11 @@ export function drawSubtitle(e: OverlayEnv, line: TLLine, t: number, chipColor: 
   if (a <= 0) return;
   const sr = safeRect(e);
   const portrait = H > W;
-  const size = (portrait ? 46 : 40) * u;
+  const st = e.sub;
+  const size = (portrait ? 46 : 40) * u * (st?.size ?? 1);
   const maxW = Math.min(sr.w * 0.86, (portrait ? 860 : 1100) * u);
-  const bottom = sr.y + sr.h - (portrait ? 30 : 10) * u;
+  // a learned/set position is honoured, but never outside the platform safe area
+  const bottom = st?.y ? Math.min(sr.y + sr.h - 10 * u, H * st.y + size * 1.1) : sr.y + sr.h - (portrait ? 30 : 10) * u;
   ctx.save(); ctx.globalAlpha = a;
   if (e.subtitleStyle === 'shadow') {
     const m = measureRich(ctx, line.text, size * 1.05, maxW, 900);
@@ -79,7 +83,7 @@ export function drawSubtitle(e: OverlayEnv, line: TLLine, t: number, chipColor: 
     const lh = size * 1.45;
     const boxH = m.lines * lh + 34 * u, boxW = Math.min(sr.w, maxW + 60 * u);
     const by = bottom - boxH;
-    ctx.fillStyle = 'rgba(28,26,44,0.88)'; roundRect(ctx, W / 2 - boxW / 2, by, boxW, boxH, 20 * u); ctx.fill();
+    ctx.fillStyle = rgba(st?.boxColor ?? '#1c1a2c', st?.boxAlpha ?? 0.88); roundRect(ctx, W / 2 - boxW / 2, by, boxW, boxH, 20 * u); ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 2 * u; ctx.stroke();
     // word-by-word: past words bright, upcoming dim, keywords accent
     const reveal = line.words.filter((w) => w.start <= t).length / Math.max(1, line.words.length);
@@ -94,9 +98,10 @@ export function drawSubtitle(e: OverlayEnv, line: TLLine, t: number, chipColor: 
   const bx = W / 2 - boxW / 2, by = bottom - boxH;
   const lift = (1 - ease.outCubic(clamp((t - line.start + 0.05) / 0.25))) * 18 * u;
   ctx.translate(0, lift);
-  ctx.fillStyle = 'rgba(38,32,40,0.86)'; roundRect(ctx, bx, by, boxW, boxH, 16 * u); ctx.fill();
-  drawRich(ctx, line.text, { x: W / 2, y: by + 18 * u + lh / 2, maxW, size, color: '#ffffff', hlColor: e.pal.warm, weight: 700, lineH: lh });
-  if (line.speakerName && !(line.narration && line.speakerName === 'راوی' && e.project.kind === 'explainer')) {
+  ctx.fillStyle = rgba(st?.boxColor ?? '#262028', st?.boxAlpha ?? 0.86); roundRect(ctx, bx, by, boxW, boxH, 16 * u); ctx.fill();
+  drawRich(ctx, line.text, { x: W / 2, y: by + 18 * u + lh / 2, maxW, size, color: st?.textColor ?? '#ffffff', hlColor: e.pal.warm, weight: 700, lineH: lh });
+  chipColor = st?.chipColor && !line.speakerId ? st.chipColor : chipColor;
+  if ((st?.chip ?? true) && line.speakerName && !(line.narration && line.speakerName === 'راوی' && e.project.kind === 'explainer')) {
     ctx.font = font(size * 0.5, 900);
     const cw = ctx.measureText(line.speakerName).width + 26 * u;
     pill(ctx, bx + boxW - cw / 2 - 8 * u, by - 2 * u, line.speakerName, size * 0.48, chipColor, readableOn(chipColor), { padX: 13 * u, weight: 900 });
@@ -371,4 +376,13 @@ export function drawStoryOverlay(e: OverlayEnv, o: TLOverlay, t: number, extra: 
     case 'headline': return drawCard(e, { ...o, directive: { type: 'card', text: o.directive.text } }, t);
     default: return;
   }
+}
+
+/** the project's subtitle look: set by the user, learned from a reference clip, or the default for its style */
+export function subtitleOf(project: Project): SubtitleStyle {
+  const def: SubtitleStyle = {
+    style: project.kind === 'explainer' ? 'karaoke' : 'box',
+    burn: true, y: 0, size: 1, boxColor: project.kind === 'explainer' ? '#1c1a2c' : '#262028', boxAlpha: 0.86, textColor: '#ffffff', chip: true,
+  };
+  return { ...def, ...(project.subtitle ?? {}) };
 }
