@@ -1,0 +1,34 @@
+{
+  "name": "micromotion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MicroMotion Studio — code-driven animation studio: story & explainer motion, rule-based directing and casting, Gemini TTS voices, procedural backgrounds/FX/audio, multi-platform export",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "concurrently -k -n server,studio -c magenta,cyan \"npm:dev:server\" \"npm:dev:studio\"",
+    "dev:server": "tsx watch src/server/index.ts",
+    "dev:studio": "vite",
+    "build": "vite build",
+    "start": "NODE_ENV=production tsx src/server/index.ts",
+    "render": "tsx src/cli/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.65",
+    "ffmpeg-static": "^5.2.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}
