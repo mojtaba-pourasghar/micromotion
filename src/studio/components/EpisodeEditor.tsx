@@ -65,6 +65,12 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
     } finally { setJob(null); await refreshAll(); }
   }, ok);
 
+  /** voices → backgrounds → render, one after another */
+  const buildAll = async () => {
+    await runJob('v', () => api.voices(pid, eid), 'صداها آماده شد');
+    await runJob('b', () => api.backgrounds(pid, eid), 'پس‌زمینه‌ها آماده شد');
+    await runJob('x', () => api.export(pid, eid, outFormats), 'کلیپ آماده شد؛ پایین صفحه، بخش خروجی‌ها');
+  };
   if (!project || !ep) return <div className="page">…</div>;
   const voicesDone = Object.keys(ep.voices).length;
   const lineCount = analysis?.stats.lines ?? 0;
@@ -77,6 +83,7 @@ export function EpisodeEditor({ pid, eid }: { pid: string; eid: string }) {
         <button className="btn ghost" onClick={() => go({ page: 'project', id: pid })}>→ {project.name}</button>
         <span className="chip">قسمت {fa(ep.number)}</span><h1>{ep.title}</h1>
         <div className="grow" />
+        <button className="btn primary" disabled={!!busy || !script.trim()} onClick={buildAll}>▶ ساخت کلیپ</button>
         <span className={'chip ' + (dirty ? 'warn' : 'ok')}>{dirty ? 'ذخیره نشده' : 'ذخیره شد'}</span>
         <button className="btn" disabled={!dirty} onClick={() => run('save', () => save())}>ذخیره و تحلیل</button>
       </div>

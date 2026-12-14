@@ -3,7 +3,7 @@ import type { CameraMove, ClipAnalysis, ClipTransition, Expression, Project, Sho
 import { IMPORT_FA, type ImportKind } from '../../core/importer';
 import { EMOTION_FA } from '../../core/script/emotion';
 import { api, uploadReference, type Job } from '../api';
-import { Drop, PaletteBar, Progress, fa, useAction, useToast } from './ui';
+import { Drop, PaletteBar, Progress, Seg, fa, useAction, useToast } from './ui';
 
 export const SCALE_FA: Record<ShotScale, string> = { wide: 'باز', medium: 'مدیوم', closeup: 'نزدیک', xcu: 'خیلی نزدیک', unknown: '؟' };
 export const MOVE_FA: Partial<Record<CameraMove, string>> = { static: 'ثابت', push: 'زوم‌این', pull: 'زوم‌اوت', panL: 'پن چپ', panR: 'پن راست', shake: 'لرزش', drift: 'حرکت آرام', tilt: 'تیلت', punch: 'ضربه' };
@@ -196,6 +196,8 @@ export function ReferenceView({ project, rid, onBack, onProject, onNewEpisode }:
 
       {crop !== null && <CropTool src={f(r.shots[crop].keyframe)} onCancel={() => setCrop(null)} onCrop={(box) => run('crop', async () => { await api.crop(project.id, r.id, crop, box); setCrop(null); await load(); }, 'برش ذخیره شد')} />}
 
+      <CharacterKit project={project} r={r} onDone={onProject} />
+
       <div className="card col">
         <h3>شخصیت‌ها و اشیای پیدا شده</h3>
         <div className="small muted">با کد از فریم‌ها بریده شدن (پس‌زمینه از لبه‌ها پر می‌شه و پشت خط دور شخصیت می‌ایسته). هر ردیف احتمالاً یک شخصیت است. می‌تونی تصویر رو به‌عنوان طرح شخصیت (برای یک حالت چهره) استفاده کنی، یا فقط رنگ‌هاش رو برای طراحی شخصیت با کد.</div>
@@ -301,6 +303,44 @@ function CropTool({ src, onCancel, onCrop }: { src: string; onCancel: () => void
         onPointerUp={() => { start.current = null; }}>
         <img src={src} draggable={false} style={{ display: 'block', maxHeight: '60vh', maxWidth: '100%' }} />
         {box && <div style={{ position: 'absolute', left: `${box[0] * 100}%`, top: `${box[1] * 100}%`, width: `${box[2] * 100}%`, height: `${box[3] * 100}%`, border: '2px dashed #fff', boxShadow: '0 0 0 9999px rgba(0,0,0,0.45)' }} />}
+      </div>
+    </div>
+  );
+}
+
+/** one click: turn the best full-body cutout of each detected figure into a project character */
+function CharacterKit({ project, r, onDone }: { project: Project; r: ClipAnalysis; onDone: () => void }) {
+  // people: groups with a skin-tone colour; ranked by how often they appear, best = tallest full figure, else a face
+  const people = r.candidates.filter((c) => c.kind !== 'prop' && (c.skin ?? 0) >= 0.1);
+  const best = [...new Set(people.map((c) => c.group))].map((g) => people.filter((c) => c.group === g)).sort((a, b) => b.length - a.length)
+    .map((items) => [...items].sort((a, b) => (b.kind === 'figure' ? 1 : 0) - (a.kind === 'figure' ? 1 : 0) || b.heightRatio - a.heightRatio)[0]).slice(0, 8);
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [mode, setMode] = useState<'art' | 'colors'>('art');
+  const { busy, run } = useAction();
+  if (!best.length) return null;
+  const chosen = best.filter((c) => names[c.id]?.trim());
+  return (
+    <div className="card col" style={{ borderColor: 'var(--brand)' }}>
+      <h3>شخصیت‌های پروژه از روی این کلیپ</h3>
+      <div className="small muted">اسم هر شخصیتی که می‌خوای تو پروژه باشه رو زیرش بنویس؛ بقیه رو خالی بذار. «همین تصویر» دقیقاً همین طرح رو استفاده می‌کنه، «فقط رنگ‌ها» شخصیت رو با کد و با رنگ‌های همین کلیپ می‌کشه (متحرک‌تر). اسم‌ها باید با اسم‌های سناریو یکی باشن.</div>
+      <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        {best.map((c) => (
+          <div key={c.id} className="col" style={{ alignItems: 'center', gap: 6, width: 150 }}>
+            <img src={api.refFile(project.id, r.id, c.file)} style={{ height: 150, maxWidth: 140, objectFit: 'contain', background: 'repeating-conic-gradient(#2a2540 0 25%, #1c1829 0 50%) 0 0/16px 16px', borderRadius: 8 }} />
+            <input className="input" style={{ padding: '4px 8px', width: '100%' }} placeholder="نام شخصیت" value={names[c.id] ?? ''} onChange={(e) => setNames({ ...names, [c.id]: e.target.value })} />
+          </div>
+        ))}
+      </div>
+      <div className="row">
+        <Seg value={mode} onChange={setMode} options={[['art', 'همین تصویر'], ['colors', 'فقط رنگ‌ها (طراحی با کد)']]} />
+        <button className="btn primary" disabled={!chosen.length || !!busy} onClick={() => run('kit', async () => {
+          for (const c of chosen) {
+            const nm = names[c.id].trim();
+            const ex = project.characters.find((x) => x.name === nm);
+            await api.useFigure(project.id, r.id, c.id, { ...(ex ? { characterId: ex.id } : { name: nm, description: '' }), expression: 'neutral', talking: false, mode });
+          }
+          onDone();
+        }, 'شخصیت‌ها ثبت شدن؛ در تب «شخصیت‌ها» ببین')}>ثبت {fa(chosen.length)} شخصیت</button>
       </div>
     </div>
   );

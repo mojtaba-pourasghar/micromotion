@@ -10,6 +10,22 @@ import { Characters } from './Characters';
 import { PaletteEditor, StructureEditor, paletteFromImage } from './Wizard';
 import { Drop, Seg, fa, useAction } from './ui';
 
+function NewClip({ project, onDone }: { project: ProjectFull; onDone: (script: string) => void }) {
+  const [text, setText] = useState('');
+  return (
+    <div className="card col" style={{ borderColor: 'var(--brand)', marginBottom: 16 }}>
+      <h3>کلیپ جدید از سناریو</h3>
+      <div className="small muted">سناریو رو اینجا بنویس یا بچسبون (یا فایل txt بنداز). شخصیت‌ها و محیط‌ها از متنش ساخته می‌شن و سبک کلیپ مرجع پروژه روش اعمال می‌شه. بعدش در صفحهٔ قسمت دکمهٔ «ساخت کلیپ» همه‌چیز رو تا ویدیوی نهایی می‌سازه.</div>
+      <textarea className="input script" style={{ minHeight: 180 }} value={text} onChange={(e) => setText(e.target.value)} placeholder={'عنوان: پرونده آسانسور\n\n@نیکا: دختر ۱۰ ساله، روسری زرد\n\n## آسانسور | شب\nنیکا (نگران): آسانسور گیر کرده!\nآراد: نترس، الان درستش می‌کنم.'} />
+      <div className="row">
+        <Drop accept=".txt,.md,text/plain" onFiles={(f) => void f[0].file.text().then((t) => setText(t.replace(/^\uFEFF/, '')))}>یا فایل سناریو (txt / md)</Drop>
+        <div className="spacer" />
+        <button className="btn primary" disabled={!text.trim()} onClick={() => onDone(text)}>ایجاد کلیپ ←</button>
+      </div>
+    </div>
+  );
+}
+
 export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; tab?: string; onChanged: () => void }) {
   const [p, setP] = useState<ProjectFull | null>(null);
   const [refs, setRefs] = useState<ClipAnalysis[]>([]);
@@ -36,6 +52,7 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
       </div>
       <div className="tabs">{tabs.map(([k, l]) => <button key={k} className={'tab' + (tab === k ? ' on' : '')} onClick={() => go({ page: 'project', id, tab: k })}>{l}</button>)}</div>
 
+      {tab === 'episodes' && <NewClip project={p} onDone={newEpFrom} />}
       {tab === 'episodes' && (p.episodes.length ? (
         <div className="list">
           {p.episodes.sort((a, b) => a.number - b.number).map((e) => (
@@ -79,6 +96,7 @@ export function ProjectPage({ id, tab = 'episodes', onChanged }: { id: string; t
       {tab === 'references' && (
         <div className="col" style={{ gap: 16 }}>
           <JobsPanel pid={p.id} onDone={loadRefs} />
+          {!openRef && <NewClip project={p} onDone={newEpFrom} />}
           {openRef ? <ReferenceView project={p} rid={openRef} onBack={() => { setOpenRef(null); loadRefs(); }} onProject={() => void reload()} onNewEpisode={newEpFrom} /> : <>
             <div className="card col">
               <h3>کلیپ‌های مرجع</h3>

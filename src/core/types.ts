@@ -397,7 +397,9 @@ export interface ClipAnalysis {
   /** clean background plates (figures + subtitles removed and filled) — usable as locations */
   plates: { id: string; file: string; shots: number[]; width: number; height: number }[];
   /** cut-out figures found by motion/background subtraction — usable as character art */
-  candidates: { id: string; file: string; shot: number; box: [number, number, number, number]; colors: string[]; heightRatio: number; group: number; kind: 'figure' | 'face' | 'prop' }[];
+  candidates: { id: string; file: string; shot: number; box: [number, number, number, number]; colors: string[]; heightRatio: number;
+    /** share of skin-tone pixels (people have it, panels and walls don't) */
+    skin?: number; group: number; kind: 'figure' | 'face' | 'prop' }[];
 }
 
 export interface StyleProfile {
