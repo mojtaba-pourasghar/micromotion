@@ -405,7 +405,9 @@ export interface ClipAnalysis {
     /** share of skin-tone pixels (people have it, panels and walls don't) */
     skin?: number;
     /** has a face (skin patch with eyes): a person or animal, not a lamp or a book */
-    person?: boolean; group: number; kind: 'figure' | 'face' | 'prop' }[];
+    person?: boolean;
+    /** found by the Python cast detector: `group` is then the identity of the character across the whole clip */
+    by?: 'py'; traits?: { glasses: number; bangs: number; skin: string; hair: string; outfit: string }; group: number; kind: 'figure' | 'face' | 'prop' }[];
 }
 
 export interface StyleProfile {

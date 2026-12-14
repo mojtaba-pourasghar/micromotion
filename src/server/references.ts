@@ -17,6 +17,7 @@ import { lookFromColors } from '../core/characters/lookFromColors';
 import { paletteDistance } from './analyze/cutout';
 import { removeAsset } from './store';
 import { readAppearance, mergeAppearance, type Appearance } from './analyze/appearance';
+import { detectCast } from './analyze/pycast';
 import { castVoice } from '../core/script/casting';
 import type { Role } from '../core/types';
 
@@ -257,27 +258,64 @@ async function lookOfCutout(file: string): Promise<Partial<CharacterLook> | unde
   return sanitizeLook(mergeAppearance([a])?.look);
 }
 
+/** run the Python detector (OpenCV): one identity per character over the whole clip; false when unavailable */
+export async function pyDetect(pid: string, rid: string): Promise<boolean> {
+  const r = getReference(pid, rid); const dir = refDir(pid, rid);
+  const res = await detectCast(path.join(dir, r.file), path.join(dir, 'cast')).catch(() => null);
+  if (!res?.ok || !res.characters.length) return false;
+  const cands = r.candidates.filter((c) => c.by !== 'py' && !(isPerson(c) && c.kind !== 'prop'));
+  res.characters.forEach((c, i) => c.shots.forEach((s, j) => {
+    cands.push({ traits: c.traits, id: `pc-${i}-${j}`, file: `cast/${s.file}`, shot: Math.max(0, r.shots.findIndex((q) => q.start <= s.t && s.t < q.end)), box: s.box, colors: c.colors, heightRatio: s.heightRatio, skin: 0.3, person: true, by: 'py', group: 1000 + i, kind: 'figure' });
+  }));
+  saveReference(pid, { ...r, candidates: cands });
+  return true;
+}
+
+/** identity traits measured by the Python detector over the whole clip → role, gender, age and look */
+function fromTraits(tr: NonNullable<ClipAnalysis['candidates'][number]['traits']>, m: NonNullable<ReturnType<typeof mergeAppearance>>) {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [hr, hg, hb] = rgb(tr.hair); const mx = Math.max(hr, hg, hb), mn = Math.min(hr, hg, hb);
+  const greyHair = mn > 150 && mx - mn < 40; const glasses = tr.glasses > 0.5;
+  const scarf = !greyHair && tr.bangs > 0.5;
+  let role: Role, gender: 'female' | 'male', age: number, desc: string; const look: Partial<CharacterLook> = { skin: tr.skin, outfitColor: tr.outfit, glasses };
+  if (greyHair) {
+    role = 'grandma'; gender = 'female'; age = 70; desc = glasses ? 'مادربزرگ، عینکی، موی جمع‌شده' : 'مادربزرگ';
+    Object.assign(look, { hair: tr.hair, hairStyle: 'bun', headwear: 'none', outfit: 'cardigan', height: 0.95, build: 1.08 });
+  } else if (scarf) {
+    role = 'girl'; gender = 'female'; age = 10; desc = 'دختر، روسری';
+    Object.assign(look, { headwear: 'headscarf', headwearColor: tr.hair, hair: '#2a1a14', hairStyle: 'short', outfit: 'shirt', height: 0.74 });
+  } else {
+    role = 'boy'; gender = 'male'; age = 10; desc = 'پسر';
+    Object.assign(look, { hair: tr.hair, hairStyle: m.look.hairStyle === 'long' || m.look.hairStyle === 'bun' ? 'spiky' : m.look.hairStyle ?? 'spiky', headwear: 'none', outfit: 'hoodie', height: 0.74 });
+  }
+  return { role, gender, age, desc, look };
+}
+
 async function readCast(pid: string, rid: string): Promise<{ list: SeenCharacter[]; via: 'code' }> {
   const r = getReference(pid, rid); const dir = refDir(pid, rid);
-  const read: { a: Appearance; key: number[]; glasses: boolean }[] = [];
-  for (const c of r.candidates.filter((x) => isPerson(x)).slice(0, 60)) {
+  const read: { a: Appearance; key: number[]; glasses: boolean; grp: number }[] = [];
+  const py = r.candidates.some((x) => x.by === 'py');
+  for (const c of r.candidates.filter((x) => (py ? x.by === 'py' : isPerson(x))).slice(0, 60)) {
     const f = path.join(dir, c.file); if (!fs.existsSync(f)) continue;
     const im = await loadImage(f); const cv = createCanvas(im.width, im.height); const cx = cv.getContext('2d'); cx.drawImage(im, 0, 0);
     const a = readAppearance({ data: cx.getImageData(0, 0, im.width, im.height).data, width: im.width, height: im.height });
     if (!a.ok || !a.skin) continue;
     const rgb = (h?: string) => (h ? [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) : [0, 0, 0]);
-    read.push({ a, key: [...rgb(a.skin), ...rgb(a.headwear === 'headscarf' ? a.headwearColor : a.hair)], glasses: a.glasses });
+    read.push({ a, grp: c.group, key: [...rgb(a.skin), ...rgb(a.headwear === 'headscarf' ? a.headwearColor : a.hair)], glasses: a.glasses });
   }
   // same character = similar skin and similar hair/scarf colour
   const clusters: { items: typeof read }[] = [];
   for (const x of read.sort((p, q) => q.a.faceArea - p.a.faceArea)) {
     const d = (c: typeof clusters[number]) => { const k = c.items[0].key; return Math.hypot(...k.slice(0, 3).map((v, i) => v - x.key[i])) * 0.6 + Math.hypot(...k.slice(3).map((v, i) => v - x.key[i + 3])); };
     const best = clusters.map((c) => ({ c, d: d(c) })).sort((p, q) => p.d - q.d)[0];
-    if (best && best.d < 85) best.c.items.push(x); else clusters.push({ items: [x] });
+    const same = py ? clusters.find((c) => c.items[0].grp === x.grp) : undefined; // the detector already decided who is who
+    if (same) same.items.push(x); else if (!py && best && best.d < 85) best.c.items.push(x); else clusters.push({ items: [x] });
   }
   const list: SeenCharacter[] = [];
   for (const c of clusters.sort((p, q) => q.items.length - p.items.length).slice(0, 8)) {
     const m = mergeAppearance(c.items.map((x) => x.a)); if (!m) continue;
+    const tr = r.candidates.find((x) => x.by === 'py' && x.group === c.items[0].grp)?.traits;
+    if (tr) { const f = fromTraits(tr, m); list.push({ role: f.role, gender: f.gender, age: f.age, personality: f.desc, look: { ...m.look, ...f.look } }); continue; }
     list.push({ role: m.role, gender: m.gender, age: m.age, personality: m.desc, look: m.look });
   }
   return { list, via: 'code' };
@@ -289,6 +327,7 @@ async function readCast(pid: string, rid: string): Promise<{ list: SeenCharacter
  * the same role are updated instead of duplicated; the owner's own uploaded art is never touched.
  */
 export async function castFromClip(pid: string, rid: string) {
+  await pyDetect(pid, rid).catch(() => false);
   const { list, via } = await readCast(pid, rid);
   const p = getProject(pid); const applied: { character: string; role: Role; created: boolean }[] = [];
   const used = new Set(p.characters.map((c) => c.voice.voiceName));
